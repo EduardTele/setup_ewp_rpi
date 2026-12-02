@@ -25,7 +25,7 @@ import subprocess
 import tkinter as tk
 from tkinter import ttk
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "backup-icon.png")
@@ -45,6 +45,7 @@ FONT = "DejaVu Sans"
 MONO = "DejaVu Sans Mono"
 
 PROGRESS_RE = re.compile(r"^\s*([\d.,]+)\s+(\d{1,3})%\s+(\S+/s)\s+\d+:\d{2}:\d{2}")
+SHORT_LABELS = {"prep": "Vorbereiten", "copy": "Kopieren", "final": "Prüfen"}
 FINALIZE_HINTS = ("resize2fs", "Resizing", "e2fsck", "Pass 1", "Checking inodes")
 
 
@@ -577,22 +578,55 @@ class BackupApp:
         cv.create_rectangle(0, y0, int(w * self.shown), y1, fill=COL["accent"], outline="")
         order = [k for k, _, _ in self.segs]
         cur = order.index(self.phase) if self.phase in order else len(order)
-        acc, last_end = 0.0, -20
+        starts, acc = [], 0.0
         for i, (key, label, wf) in enumerate(self.segs):
             sx = acc * w
+            starts.append(sx)
             if i > 0:
                 cv.create_line(sx, y0, sx, y1, fill=COL["card"], width=3)
-            if i < cur:
-                txt, col = "✓ " + label, COL["ok"]
-            elif i == cur:
-                txt, col = "● " + label, COL["accent"]
-            else:
-                txt, col = "○ " + label, COL["muted"]
-            x = max(sx, last_end + 14)
-            item = cv.create_text(x, 44, text=txt, fill=col, anchor="w", font=(FONT, 11))
-            bbox = cv.bbox(item)
-            last_end = bbox[2] if bbox else x
             acc += wf
+
+        def texts(short):
+            out = []
+            for i, (key, label, _) in enumerate(self.segs):
+                name = SHORT_LABELS.get(key, label) if short else label
+                if i < cur:
+                    out.append(("✓ " + name, COL["ok"]))
+                elif i == cur:
+                    out.append(("● " + name, COL["accent"]))
+                else:
+                    out.append(("○ " + name, COL["muted"]))
+            return out
+
+        def text_width(t):
+            item = cv.create_text(0, -100, text=t, anchor="w", font=(FONT, 11))
+            bb = cv.bbox(item)
+            cv.delete(item)
+            return (bb[2] - bb[0]) if bb else len(t) * 7
+
+        def layout(items):
+            """Beschriftung am Abschnittsanfang, aber nie überlappend und nie über den Rand."""
+            widths = [text_width(t) for t, _ in items]
+            xs, last_end = [], -14
+            for sx, wd in zip(starts, widths):
+                x = max(sx, last_end + 14)
+                xs.append(x)
+                last_end = x + wd
+            # von rechts her zurückschieben, falls etwas über den Rand ragt
+            limit = w
+            for i in range(len(xs) - 1, -1, -1):
+                if xs[i] + widths[i] > limit:
+                    xs[i] = limit - widths[i]
+                limit = xs[i] - 14
+            return xs if xs and xs[0] >= 0 else None
+
+        items = texts(False)
+        xs = layout(items)
+        if xs is None:
+            items = texts(True)
+            xs = layout(items) or [max(0, sx) for sx in starts]
+        for (t, col), x in zip(items, xs):
+            cv.create_text(x, 44, text=t, fill=col, anchor="w", font=(FONT, 11))
 
     def update_phase_label(self):
         names = {"prep": "Schritt 1 von 3:  Vorbereiten", "copy": "Schritt 2 von 3:  Daten kopieren",

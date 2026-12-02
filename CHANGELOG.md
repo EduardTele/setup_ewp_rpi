@@ -3,6 +3,9 @@
 Die Versionsnummer steht in `usb_backup.py` (`APP_VERSION`) und wird im Programmfenster neben dem Titel angezeigt.
 Schema: **Hauptversion.Funktion.Fehlerbehebung** – z. B. 2.1.0 für eine neue Funktion, 2.0.1 für einen Fehlerfix.
 
+## 2.0.1 – 02.12.2026
+- Beschriftung unter dem Fortschrittsbalken wird nicht mehr am rechten Rand abgeschnitten
+
 ## 2.0.0 – 02.12.2026
 - Ein gemeinsamer Fortschrittsbalken für das ganze Backup, unterteilt in **Vorbereiten**, **Daten kopieren** und **Verkleinern & Prüfen**
 - Gesamte Restzeit statt Restzeit je Abschnitt
