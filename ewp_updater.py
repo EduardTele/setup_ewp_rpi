@@ -19,7 +19,7 @@ import datetime
 import subprocess
 import tkinter as tk
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -28,9 +28,9 @@ CONFIG_FILE = os.path.join(CONFIG_DIR, "projects.json")
 
 DEFAULT_PROJECTS = [
     {"title": "Display-Treiber",
-     "command": "curl -sSL https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh | bash"},
+     "command": "curl -sSL \"https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh?$(date +%s)\" | bash"},
     {"title": "Setup",
-     "command": "curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash"},
+     "command": "curl -sSL \"https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh?$(date +%s)\" | bash"},
 ]
 
 COL = {

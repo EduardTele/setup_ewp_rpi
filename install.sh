@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.3.0"
+SETUP_VERSION="1.3.1"
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -105,7 +105,7 @@ apt_install() {
 }
 
 fetch() {
-    curl -fsSL "${RAW}/$1" -o "${TMP_DIR}/$1" || { echo "FEHLER: Download von $1 fehlgeschlagen."; return 1; }
+    curl -fsSL "${RAW}/$1?nocache=$(date +%s%N)" -o "${TMP_DIR}/$1" || { echo "FEHLER: Download von $1 fehlgeschlagen."; return 1; }
 }
 
 # ============================================================
@@ -395,7 +395,7 @@ if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q "Raspberry Pi Einrichtung
     SELF_FILE="$(readlink -f "$0")"
 else
     SELF_FILE="${MENU_TMP}/install.sh"
-    if ! curl -fsSL "$SELF_URL" -o "$SELF_FILE"; then
+    if ! curl -fsSL "${SELF_URL}?nocache=$(date +%s%N)" -o "$SELF_FILE"; then
         echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
         exit 1
     fi

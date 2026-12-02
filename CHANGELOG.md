@@ -2,6 +2,9 @@
 
 ## Setup (`install.sh`)
 
+### 1.3.1 – 02.12.2026
+- Nachgeladene Dateien kommen immer frisch von GitHub (kein veralteter Zwischenspeicher)
+
 ### 1.3.0 – 02.12.2026
 - Neuer Menüpunkt: Updater installieren / aktualisieren (auch in „Alles einrichten“)
 
@@ -19,6 +22,9 @@
 ## Updater (`ewp_updater.py`)
 
 Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Updates nie überschrieben.
+
+### 1.0.1 – 02.12.2026
+- Standardprojekte laden immer die neueste Version (Zeitstempel gegen GitHub-Zwischenspeicher)
 
 ### 1.0.0 – 02.12.2026
 - Erste Version: Projektliste mit Aktualisieren-Knopf, Ausführung im Terminal-Fenster
