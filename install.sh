@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.2.0"
+SETUP_VERSION="1.3.0"
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -33,12 +33,13 @@ warn() { echo "    WARNUNG: $*"; }
 . /etc/os-release
 CODENAME="${VERSION_CODENAME:-unknown}"
 
-MODULES=(vnc ssh_user backup bootscreen)
+MODULES=(vnc ssh_user backup bootscreen updater)
 declare -A TITLES=(
     [vnc]="VNC-Server aktivieren"
     [ssh_user]="SSH aktivieren + Benutzer pi / Passwort pi"
     [backup]="Backup-Tool installieren / aktualisieren"
     [bootscreen]="Bootscreen einrichten"
+    [updater]="Updater installieren / aktualisieren"
 )
 
 # Umgebung für die Root-Schritte
@@ -204,6 +205,66 @@ EOF
 
     BACKUP_VER="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "${APP_DIR}/usb_backup.py")"
     echo "    Backup-Tool Version ${BACKUP_VER:-?} installiert, Symbol: ${LAUNCHER}"
+}
+
+do_updater() {
+    info "Updater wird installiert..."
+    apt_install curl python3-tk lxterminal
+    fetch ewp_updater.py && fetch updater-icon.png || return 1
+    sed -i 's/\r$//' "${TMP_DIR}/ewp_updater.py"
+
+    mkdir -p "$APP_DIR"
+    cp "${TMP_DIR}/ewp_updater.py"   "${APP_DIR}/ewp_updater.py"
+    cp "${TMP_DIR}/updater-icon.png" "${APP_DIR}/updater-icon.png"
+    chmod 755 "${APP_DIR}/ewp_updater.py"
+    chmod 644 "${APP_DIR}/updater-icon.png"
+
+    # Die Projektliste (~/.config/ewp-updater/projects.json) wird hier bewusst NICHT
+    # angefasst. Sie gehört dem jeweiligen System und bleibt bei Updates erhalten.
+
+    DESKTOP_DIR="$(as_user xdg-user-dir DESKTOP 2>/dev/null || true)"
+    if [ -z "$DESKTOP_DIR" ] || [ "$DESKTOP_DIR" = "$TARGET_HOME" ]; then
+        DESKTOP_DIR="${TARGET_HOME}/Desktop"
+    fi
+    as_user mkdir -p "$DESKTOP_DIR"
+
+    LAUNCHER="${DESKTOP_DIR}/Updater.desktop"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=Updater"
+        echo "Comment=Projekte von GitHub aktualisieren"
+        echo "Icon=${APP_DIR}/updater-icon.png"
+        echo "Exec=python3 ${APP_DIR}/ewp_updater.py"
+        echo "Terminal=false"
+        echo "Categories=System;"
+    } > "$LAUNCHER"
+    chown "${TARGET_USER}:" "$LAUNCHER"
+    chmod 755 "$LAUNCHER"
+    cp "$LAUNCHER" /usr/share/applications/ewp-updater.desktop
+    chmod 644 /usr/share/applications/ewp-updater.desktop
+
+    # Doppelklick ohne Rückfrage "Ausführen?"
+    LIBFM_CONF="${TARGET_HOME}/.config/libfm/libfm.conf"
+    as_user mkdir -p "$(dirname "$LIBFM_CONF")"
+    if [ -f "$LIBFM_CONF" ]; then
+        if grep -q "^quick_exec=" "$LIBFM_CONF"; then
+            sed -i 's/^quick_exec=.*/quick_exec=1/' "$LIBFM_CONF"
+        elif grep -q "^\[config\]" "$LIBFM_CONF"; then
+            sed -i '/^\[config\]/a quick_exec=1' "$LIBFM_CONF"
+        else
+            printf '\n[config]\nquick_exec=1\n' >> "$LIBFM_CONF"
+        fi
+    else
+        printf '[config]\nquick_exec=1\n' > "$LIBFM_CONF"
+    fi
+    chown "${TARGET_USER}:" "$LIBFM_CONF"
+
+    UPD_VER="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "${APP_DIR}/ewp_updater.py")"
+    if [ -f "${TARGET_HOME}/.config/ewp-updater/projects.json" ]; then
+        echo "    Eigene Projektliste gefunden - bleibt unverändert."
+    fi
+    echo "    Updater Version ${UPD_VER:-?} installiert, Symbol: ${LAUNCHER}"
 }
 
 do_bootscreen() {
@@ -424,13 +485,14 @@ command -v whiptail >/dev/null 2>&1 && HAS_WHIPTAIL=1
 show_menu() {
     if [ "$HAS_WHIPTAIL" -eq 1 ]; then
         whiptail --title "Raspberry Pi Einrichtung  v${SETUP_VERSION}" --cancel-button "Beenden" --ok-button "Auswählen" \
-            --menu "System: ${PRETTY_NAME}\nBenutzer: ${SHOW_USER}\n\nWas soll eingerichtet werden?" 20 74 7 \
+            --menu "System: ${PRETTY_NAME}\nBenutzer: ${SHOW_USER}\n\nWas soll eingerichtet werden?" 20 74 8 \
             "1" "Alles einrichten (danach Neustart)" \
             "2" "$(label vnc)" \
             "3" "$(label ssh_user)" \
             "4" "$(label backup)" \
             "5" "$(label bootscreen)" \
-            "6" "Neustart" \
+            "6" "$(label updater)" \
+            "7" "Neustart" \
             "0" "Beenden" \
             3>&1 1>&2 2>&3 < /dev/tty || echo "0"
     else
@@ -444,7 +506,8 @@ show_menu() {
             echo "  3) $(label ssh_user)"
             echo "  4) $(label backup)"
             echo "  5) $(label bootscreen)"
-            echo "  6) Neustart"
+            echo "  6) $(label updater)"
+            echo "  7) Neustart"
             echo "  0) Beenden"
             echo ""
         } >&2
@@ -468,7 +531,8 @@ while true; do
         3) step ssh_user; pause ;;
         4) step backup; pause ;;
         5) step bootscreen; pause ;;
-        6) ask_reboot ;;
+        6) step updater; pause ;;
+        7) ask_reboot ;;
         0|"")
             if [ "$NEED_REBOOT" -eq 1 ]; then
                 echo "Einige Änderungen werden erst nach einem Neustart aktiv."

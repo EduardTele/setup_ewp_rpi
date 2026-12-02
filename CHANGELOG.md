@@ -2,6 +2,9 @@
 
 ## Setup (`install.sh`)
 
+### 1.3.0 – 02.12.2026
+- Neuer Menüpunkt: Updater installieren / aktualisieren (auch in „Alles einrichten“)
+
 ### 1.2.0 – 02.12.2026
 - Menü läuft ohne sudo, nur die Installationsschritte bekommen Root-Rechte – Tasten funktionieren jetzt auch auf Bookworm/Trixie
 - Paketlisten werden pro Durchlauf nur einmal aktualisiert, auch über mehrere Schritte
@@ -12,6 +15,14 @@
 
 ### 1.0.0
 - Menü zur Auswahl einzelner Schritte
+
+## Updater (`ewp_updater.py`)
+
+Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Updates nie überschrieben.
+
+### 1.0.0 – 02.12.2026
+- Erste Version: Projektliste mit Aktualisieren-Knopf, Ausführung im Terminal-Fenster
+- Einstellungen: Projekte hinzufügen, bearbeiten, löschen, sortieren
 
 ## Backup-Tool (`usb_backup.py`)
 
