@@ -162,6 +162,15 @@ def eject(stick, mount):
     return True
 
 
+def written_bytes(disk):
+    """Bisher auf das Laufwerk geschriebene Bytes (Kernel-Statistik, Feld 7 = Sektoren)."""
+    try:
+        with open("/sys/block/%s/stat" % disk) as f:
+            return int(f.read().split()[6]) * 512
+    except (OSError, IndexError, ValueError):
+        return None
+
+
 def next_free_name(mount):
     n = 2
     while os.path.exists(os.path.join(mount, "%s(%d).img" % (BASE_NAME, n))):
@@ -476,6 +485,10 @@ class BackupApp:
         self.start_time = time.time()
         self.copy_start = None
         self.last_pct = 0
+        self.prep_target = needed_image_bytes()
+        self.write_base = written_bytes(self.stick["disk"])
+        self.listing = False
+        self.prep_rest = None
         self.log_lines = []
         try:
             os.makedirs(LOG_DIR, exist_ok=True)
@@ -490,7 +503,7 @@ class BackupApp:
 
         top = self.card(self.body)
         top.pack(fill="x")
-        self.phase_lbl = tk.Label(top, text="Vorbereitung …", font=(FONT, 15, "bold"),
+        self.phase_lbl = tk.Label(top, text="Image-Datei wird angelegt …", font=(FONT, 15, "bold"),
                                   fg=COL["text"], bg=COL["card"])
         self.phase_lbl.pack(anchor="w", padx=16, pady=(10, 6))
         row = tk.Frame(top, bg=COL["card"])
@@ -546,16 +559,55 @@ class BackupApp:
             return
         elapsed = time.time() - self.start_time
         txt = "Laufzeit: %s" % fmt_time(elapsed)
-        if self.phase == "copy" and self.copy_start and 0 < self.last_pct < 100:
+        if self.phase == "prep":
+            self.update_prep(elapsed)
+            if self.prep_rest is not None:
+                txt += "     ·     Restzeit Vorbereiten: ca. %s" % fmt_time(self.prep_rest)
+        elif self.phase == "copy" and self.copy_start and 0 < self.last_pct < 100:
             copy_el = time.time() - self.copy_start
             rest = copy_el * (100 - self.last_pct) / self.last_pct
             txt += "     ·     Restzeit Kopieren: ca. %s" % fmt_time(rest)
         elif self.phase == "copy":
-            txt += "     ·     Dateiliste wird erstellt …"
+            txt += "     ·     Dateiliste wird erstellt …" if self.listing else ""
         elif self.phase == "final":
             txt += "     ·     fast fertig"
         self.time_lbl.configure(text=txt)
         self.root.after(1000, self.tick)
+
+    def update_prep(self, elapsed):
+        self.prep_rest = None
+        now = written_bytes(self.stick["disk"])
+        if now is None or self.write_base is None or self.prep_target <= 0:
+            self.detail_lbl.configure(text="Image-Datei wird angelegt …")
+            return
+        done = max(0, now - self.write_base)
+        pct = min(99, int(done * 100 / self.prep_target))
+        self.pbar.configure(value=pct)
+        self.pct_lbl.configure(text="%d %%" % pct)
+        speed = done / elapsed if elapsed > 0 else 0
+        if pct >= 99:
+            self.phase_lbl.configure(text="Image wird formatiert …")
+            self.detail_lbl.configure(text="Dateisysteme werden im Image angelegt")
+            return
+        det = "Angelegt: %s von %s" % (fmt_gb(done), fmt_gb(self.prep_target))
+        if speed > 0:
+            det += "     ·     %.2f MB/s" % (speed / 1024 / 1024)
+        self.detail_lbl.configure(text=det.replace(".", ","))
+        if speed > 0 and elapsed > 5:
+            self.prep_rest = (self.prep_target - done) / speed
+
+    def set_listing(self, on):
+        """Unbestimmter Balken, solange rsync die Dateiliste erstellt."""
+        if on and not self.listing:
+            self.listing = True
+            self.pbar.configure(mode="indeterminate", value=0)
+            self.pbar.start(15)
+            self.pct_lbl.configure(text="")
+            self.detail_lbl.configure(text="Dateiliste wird erstellt …")
+        elif not on and self.listing:
+            self.listing = False
+            self.pbar.stop()
+            self.pbar.configure(mode="determinate", value=0)
 
     def set_phase(self, phase):
         if phase == self.phase:
@@ -565,8 +617,10 @@ class BackupApp:
         if phase == "copy":
             self.copy_start = time.time()
             self.phase_lbl.configure(text="Dateien werden kopiert …")
-            self.log("Kopieren gestartet", "info")
+            self.log("Image angelegt, Kopieren gestartet", "info")
+            self.set_listing(True)
         elif phase == "final":
+            self.set_listing(False)
             self.phase_lbl.configure(text="Image wird verkleinert und geprüft …")
             self.detail_lbl.configure(text="Das kann einige Minuten dauern.")
             self.pct_lbl.configure(text="")
@@ -661,9 +715,13 @@ class BackupApp:
                 self.set_phase("copy")
             pct = int(m.group(2))
             done = int(re.sub(r"\D", "", m.group(1)) or 0)
+            if self.listing and (done > 0 or pct > 0):
+                self.set_listing(False)
+                self.copy_start = time.time()
+            if self.listing:
+                return
             self.last_pct = pct
-            overall = 3 + pct * 0.89
-            self.pbar.configure(value=overall)
+            self.pbar.configure(value=pct)
             self.pct_lbl.configure(text="%d %%" % pct)
             total = done * 100 / pct if pct else 0
             det = "Kopiert: %s" % fmt_gb(done)
