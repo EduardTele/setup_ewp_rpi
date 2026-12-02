@@ -19,7 +19,7 @@ import datetime
 import subprocess
 import tkinter as tk
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -83,11 +83,16 @@ def save_projects(projects):
 # Befehl in einem Terminal-Fenster ausführen
 # ------------------------------------------------------------------
 def open_terminal(title, command):
+    # Am Ende ein Fenster mit OK-Knopf (per Touch/Maus antippbar), sonst Enter
     script = (command + "; rc=$?; echo; "
-              "if [ $rc -eq 0 ]; then echo 'Fertig.'; else echo \"Beendet mit Fehlercode $rc.\"; fi; "
-              "read -r -p 'Enter drücken zum Schließen ...' _")
+              "if [ $rc -eq 0 ]; then m='Fertig.'; else m=\"Beendet mit Fehlercode $rc.\"; fi; "
+              "echo \"$m\"; "
+              "if command -v dialog >/dev/null 2>&1; then "
+              "dialog --title 'Updater' --ok-label 'Fenster schließen' --msgbox \"$m\" 7 46; "
+              "else read -r -p 'Enter drücken zum Schließen ...' _; fi")
     if shutil.which("lxterminal"):
-        cmd = ["lxterminal", "--title=" + title, "-e", "bash -c " + shlex.quote(script)]
+        cmd = ["lxterminal", "--title=" + title, "--geometry=84x26",
+               "-e", "bash -c " + shlex.quote(script)]
     elif shutil.which("x-terminal-emulator"):
         cmd = ["x-terminal-emulator", "-e", "bash", "-c", script]
     elif shutil.which("xterm"):

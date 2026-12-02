@@ -2,6 +2,11 @@
 
 ## Setup (`install.sh`)
 
+### 1.4.0 – 02.12.2026
+- Menü per Maus/Touch bedienbar (dialog statt whiptail, whiptail bleibt als Ersatz)
+- Ausgabe der Schritte in einem Fenster mit OK-Knopf, Neustart-Fragen als Ja/Nein-Fenster
+- „Alles einrichten“: Neustart nach 10 s mit Knopf „Nicht neu starten“
+
 ### 1.3.1 – 02.12.2026
 - Nachgeladene Dateien kommen immer frisch von GitHub (kein veralteter Zwischenspeicher)
 
@@ -22,6 +27,10 @@
 ## Updater (`ewp_updater.py`)
 
 Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Updates nie überschrieben.
+
+### 1.1.0 – 02.12.2026
+- Terminal-Fenster endet mit antippbarem Knopf „Fenster schließen“ statt Enter
+- Größeres Terminal-Fenster für die Installer-Menüs
 
 ### 1.0.1 – 02.12.2026
 - Standardprojekte laden immer die neueste Version (Zeitstempel gegen GitHub-Zwischenspeicher)

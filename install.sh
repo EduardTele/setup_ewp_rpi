@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.3.1"
+SETUP_VERSION="1.4.0"
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -209,7 +209,7 @@ EOF
 
 do_updater() {
     info "Updater wird installiert..."
-    apt_install curl python3-tk lxterminal
+    apt_install curl python3-tk lxterminal dialog
     fetch ewp_updater.py && fetch updater-icon.png || return 1
     sed -i 's/\r$//' "${TMP_DIR}/ewp_updater.py"
 
@@ -414,130 +414,203 @@ else
     fi
 fi
 
-declare -A STATUS
-NEED_REBOOT=0
+# Ergebnisse der Schritte als Dateien merken (funktioniert auch, wenn ein Schritt
+# in einem Ausgabefenster läuft, also in einem Unterprozess)
+set_status() { echo "$2" > "${MENU_TMP}/status_$1"; }
+get_status() { cat "${MENU_TMP}/status_$1" 2>/dev/null; }
+need_reboot() { grep -qs "^ok$" "${MENU_TMP}"/status_* ; }
 
 # Einen Schritt mit Root-Rechten ausführen (ohne Tastatureingabe)
 step() {
     "${AS_ROOT[@]}" bash "$SELF_FILE" --do "$1" "$MENU_TMP" < /dev/null
     if [ $? -eq 0 ]; then
-        STATUS[$1]="ok"
-        NEED_REBOOT=1
+        set_status "$1" ok
         return 0
     fi
-    STATUS[$1]="fehler"
+    set_status "$1" fehler
     return 1
 }
 
+all_steps() {
+    local failed=0
+    for m in "${MODULES[@]}"; do
+        step "$m" || failed=1
+    done
+    echo ""
+    echo "=== Zusammenfassung ==="
+    for m in "${MODULES[@]}"; do
+        printf "  %-46s %s\n" "${TITLES[$m]}" "$(get_status "$m")"
+    done
+    return $failed
+}
+
 label() {
-    case "${STATUS[$1]}" in
+    case "$(get_status "$1")" in
         ok)     echo "${TITLES[$1]}  [erledigt]" ;;
         fehler) echo "${TITLES[$1]}  [FEHLER]" ;;
         *)      echo "${TITLES[$1]}" ;;
     esac
 }
 
+# Ohne Terminal (z. B. automatisiert): alles installieren
+if [ ! -e /dev/tty ] || ! { true < /dev/tty; } 2>/dev/null; then
+    all_steps
+    rc=$?
+    [ "$rc" -eq 0 ] && "${AS_ROOT[@]}" reboot
+    exit $rc
+fi
+
+# ============================================================
+# Bedienoberfläche: dialog (auch per Maus/Touch bedienbar) oder whiptail
+# ============================================================
+if ! command -v dialog >/dev/null 2>&1; then
+    echo "Menü wird vorbereitet ..."
+    "${AS_ROOT[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dialog < /dev/null > /dev/null 2>&1 || true
+fi
+if command -v dialog >/dev/null 2>&1; then
+    UI="dialog"
+elif command -v whiptail >/dev/null 2>&1; then
+    UI="whiptail"
+else
+    UI="text"
+fi
+TITLE="Raspberry Pi Einrichtung  v${SETUP_VERSION}"
+
+term_size() {
+    local s
+    s="$(stty size < /dev/tty 2>/dev/null)"
+    TERM_ROWS="${s%% *}"; TERM_COLS="${s##* }"
+    [[ "$TERM_ROWS" =~ ^[0-9]+$ ]] || TERM_ROWS=24
+    [[ "$TERM_COLS" =~ ^[0-9]+$ ]] || TERM_COLS=80
+}
+
+ui_yesno() {   # ui_yesno "Text" -> 0 = Ja, 1 = Nein
+    case "$UI" in
+        dialog)   dialog --title "$TITLE" --yes-label "Ja" --no-label "Nein" --yesno "$1" 9 64 < /dev/tty > /dev/tty 2>&1 ;;
+        whiptail) whiptail --title "$TITLE" --yes-button "Ja" --no-button "Nein" --yesno "$1" 9 64 < /dev/tty > /dev/tty 2>&1 ;;
+        *)        local a; read -r -p "$1 [J/n] " a < /dev/tty || a="j"; [[ ! "$a" =~ ^[nN] ]] ;;
+    esac
+}
+
+ui_msg() {
+    case "$UI" in
+        dialog)   dialog --title "$TITLE" --msgbox "$1" 10 64 < /dev/tty > /dev/tty 2>&1 ;;
+        whiptail) whiptail --title "$TITLE" --msgbox "$1" 10 64 < /dev/tty > /dev/tty 2>&1 ;;
+        *)        echo "$1"; read -r -p "Enter drücken ..." _ < /dev/tty || true ;;
+    esac
+}
+
+# Befehl ausführen und die Ausgabe in einem Fenster mit OK-Knopf zeigen
+run_box() {    # run_box "Überschrift" befehl...
+    local head="$1"; shift
+    if [ "$UI" = "dialog" ]; then
+        term_size
+        { "$@"; echo "$?" > "${MENU_TMP}/.rc"; } 2>&1 \
+            | dialog --input-fd 3 --title "$head" --ok-label "OK" \
+                --programbox "$(( TERM_ROWS - 2 ))" "$(( TERM_COLS - 4 ))" 3< /dev/tty 2>/dev/null
+        return "$(cat "${MENU_TMP}/.rc" 2>/dev/null || echo 1)"
+    fi
+    clear
+    echo "=== $head ==="
+    "$@"
+    local rc=$?
+    echo ""
+    read -r -p "Enter drücken, um zum Menü zurückzukehren..." _ < /dev/tty || true
+    return $rc
+}
+
 do_reboot() {
+    clear
     echo "Starte neu..."
     "${AS_ROOT[@]}" reboot
     exit 0
 }
 
 ask_reboot() {
-    local a="j"
-    read -r -p "Jetzt neu starten? [J/n] " a < /dev/tty || a="j"
-    case "$a" in
-        n|N) echo "Bitte später neu starten: sudo reboot"; exit 0 ;;
-        *)   do_reboot ;;
-    esac
+    if ui_yesno "Jetzt neu starten?"; then
+        do_reboot
+    fi
+    clear
+    echo "Bitte später neu starten: sudo reboot"
+    exit 0
 }
 
 run_all() {
-    local failed=0
-    for m in "${MODULES[@]}"; do
-        step "$m"
-        [ $? -ne 0 ] && failed=1
-    done
-    echo ""
-    echo "=== Zusammenfassung ==="
-    for m in "${MODULES[@]}"; do
-        printf "  %-50s %s\n" "${TITLES[$m]}" "${STATUS[$m]}"
-    done
-    echo ""
-    if [ "$failed" -eq 0 ]; then
-        echo "Alles eingerichtet. Neustart in 5 Sekunden (Strg+C zum Abbrechen)..."
-        sleep 5
-        do_reboot
+    if run_box "Alles einrichten" all_steps; then
+        if [ "$UI" = "dialog" ]; then
+            # Neustart nach 10 s, mit Knopf zum Abbrechen
+            if dialog --title "$TITLE" --ok-label "Jetzt neu starten" --cancel-label "Nicht neu starten" \
+                    --pause "Alles eingerichtet.\n\nDer Pi startet in 10 Sekunden neu." 12 60 10 < /dev/tty > /dev/tty 2>&1; then
+                do_reboot
+            fi
+        else
+            echo "Alles eingerichtet. Neustart in 5 Sekunden (Strg+C zum Abbrechen)..."
+            sleep 5
+            do_reboot
+        fi
+    else
+        ui_msg "Mindestens ein Schritt ist fehlgeschlagen (siehe Zusammenfassung).\nEs wird NICHT automatisch neu gestartet."
     fi
-    echo "Mindestens ein Schritt ist fehlgeschlagen. Es wird NICHT automatisch neu gestartet."
-    return 1
 }
-
-# Ohne Terminal (z. B. automatisiert): alles installieren
-if [ ! -e /dev/tty ] || ! { true < /dev/tty; } 2>/dev/null; then
-    run_all
-    exit $?
-fi
-
-HAS_WHIPTAIL=0
-command -v whiptail >/dev/null 2>&1 && HAS_WHIPTAIL=1
 
 show_menu() {
-    if [ "$HAS_WHIPTAIL" -eq 1 ]; then
-        whiptail --title "Raspberry Pi Einrichtung  v${SETUP_VERSION}" --cancel-button "Beenden" --ok-button "Auswählen" \
-            --menu "System: ${PRETTY_NAME}\nBenutzer: ${SHOW_USER}\n\nWas soll eingerichtet werden?" 20 74 8 \
-            "1" "Alles einrichten (danach Neustart)" \
-            "2" "$(label vnc)" \
-            "3" "$(label ssh_user)" \
-            "4" "$(label backup)" \
-            "5" "$(label bootscreen)" \
-            "6" "$(label updater)" \
-            "7" "Neustart" \
-            "0" "Beenden" \
-            3>&1 1>&2 2>&3 < /dev/tty || echo "0"
-    else
-        {
-            echo ""
-            echo "=== Raspberry Pi Einrichtung v${SETUP_VERSION} ==="
-            echo "System: ${PRETTY_NAME}  |  Benutzer: ${SHOW_USER}"
-            echo ""
-            echo "  1) Alles einrichten (danach Neustart)"
-            echo "  2) $(label vnc)"
-            echo "  3) $(label ssh_user)"
-            echo "  4) $(label backup)"
-            echo "  5) $(label bootscreen)"
-            echo "  6) $(label updater)"
-            echo "  7) Neustart"
-            echo "  0) Beenden"
-            echo ""
-        } >&2
-        local c
-        read -r -p "Auswahl: " c < /dev/tty || c="0"
-        echo "$c"
-    fi
+    local text="System: ${PRETTY_NAME}\nBenutzer: ${SHOW_USER}\n\nWas soll eingerichtet werden?"
+    local items=(
+        "1" "Alles einrichten (danach Neustart)"
+        "2" "$(label vnc)"
+        "3" "$(label ssh_user)"
+        "4" "$(label backup)"
+        "5" "$(label bootscreen)"
+        "6" "$(label updater)"
+        "7" "Neustart"
+        "0" "Beenden"
+    )
+    local def=()
+    [ -n "$LAST_CHOICE" ] && def=(--default-item "$LAST_CHOICE")
+    case "$UI" in
+        dialog)
+            dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "Beenden" "${def[@]}" \
+                --menu "$text" 20 74 8 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+        whiptail)
+            whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Beenden" "${def[@]}" \
+                --menu "$text" 20 74 8 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+        *)
+            {
+                echo ""
+                echo "=== ${TITLE} ==="
+                echo -e "$text"
+                echo ""
+                local i=0
+                while [ $i -lt ${#items[@]} ]; do
+                    printf "  %s) %s\n" "${items[$i]}" "${items[$((i+1))]}"
+                    i=$((i+2))
+                done
+                echo ""
+            } >&2
+            local c
+            read -r -p "Auswahl: " c < /dev/tty || c="0"
+            echo "$c" ;;
+    esac
 }
 
-pause() {
-    echo ""
-    read -r -p "Enter drücken, um zum Menü zurückzukehren..." _ < /dev/tty || true
-}
-
+LAST_CHOICE=""
 while true; do
     CHOICE="$(show_menu)"
-    clear
+    LAST_CHOICE="$CHOICE"
     case "$CHOICE" in
-        1) run_all; pause ;;
-        2) step vnc; pause ;;
-        3) step ssh_user; pause ;;
-        4) step backup; pause ;;
-        5) step bootscreen; pause ;;
-        6) step updater; pause ;;
+        1) run_all ;;
+        2) run_box "${TITLES[vnc]}" step vnc ;;
+        3) run_box "${TITLES[ssh_user]}" step ssh_user ;;
+        4) run_box "${TITLES[backup]}" step backup ;;
+        5) run_box "${TITLES[bootscreen]}" step bootscreen ;;
+        6) run_box "${TITLES[updater]}" step updater ;;
         7) ask_reboot ;;
         0|"")
-            if [ "$NEED_REBOOT" -eq 1 ]; then
-                echo "Einige Änderungen werden erst nach einem Neustart aktiv."
-                ask_reboot
+            if need_reboot && ui_yesno "Einige Änderungen werden erst nach einem Neustart aktiv.\n\nJetzt neu starten?"; then
+                do_reboot
             fi
+            clear
+            need_reboot && echo "Bitte später neu starten: sudo reboot"
             echo "Beendet."
             exit 0
             ;;
