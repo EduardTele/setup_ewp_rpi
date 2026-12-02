@@ -91,22 +91,23 @@ if ! apt_update; then
     fix_legacy_sources
     apt_update || warn "apt-get update meldet Fehler, versuche trotzdem weiter."
 fi
-apt-get install -y git curl plymouth plymouth-themes lxterminal parted || \
+apt-get install -y git curl plymouth plymouth-themes parted rsync gdisk python3-tk udisks2 || \
     warn "Nicht alle Pakete konnten installiert werden."
 
 # ============================================================
 # 2. Dateien von GitHub holen
 # ============================================================
 info "[2/6] Lade Dateien von GitHub..."
-for f in USB_Backup.sh backup-icon.png bootup.png; do
+for f in usb_backup.py backup-icon.png bootup.png; do
     curl -fsSL "${RAW}/${f}" -o "${TMP_DIR}/${f}"
 done
-sed -i 's/\r$//' "${TMP_DIR}/USB_Backup.sh"
+sed -i 's/\r$//' "${TMP_DIR}/usb_backup.py"
 
 mkdir -p "$APP_DIR"
-cp "${TMP_DIR}/USB_Backup.sh"   "${APP_DIR}/USB_Backup.sh"
+cp "${TMP_DIR}/usb_backup.py"   "${APP_DIR}/usb_backup.py"
+rm -f "${APP_DIR}/USB_Backup.sh"
 cp "${TMP_DIR}/backup-icon.png" "${APP_DIR}/backup-icon.png"
-chmod 755 "${APP_DIR}/USB_Backup.sh"
+chmod 755 "${APP_DIR}/usb_backup.py"
 chmod 644 "${APP_DIR}/backup-icon.png"
 
 # ============================================================
@@ -173,7 +174,7 @@ Type=Application
 Name=USB-Backup
 Comment=System-Backup auf USB-Stick
 Icon=${APP_DIR}/backup-icon.png
-Exec=lxterminal --title="USB-Backup" -e bash ${APP_DIR}/USB_Backup.sh
+Exec=python3 ${APP_DIR}/usb_backup.py
 Terminal=false
 Categories=System;
 EOF
