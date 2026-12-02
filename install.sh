@@ -1,18 +1,62 @@
 #!/bin/bash
 # ============================================================
 #  Raspberry Pi Einrichtung
-#  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | sudo bash
+#  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
 BRANCH="main"
 RAW="https://raw.githubusercontent.com/${GITHUB_USER}/${REPO}/${BRANCH}"
+SELF_URL="${RAW}/install.sh"
+START_CMD="curl -sSL ${SELF_URL} | bash"
+
+# ============================================================
+# Start: Rechte holen und Tastatur richtig anbinden
+# ============================================================
+# Neuere sudo-Versionen (ab Bookworm) starten Programme in einem eigenen
+# Pseudo-Terminal ("use_pty"). Bei "curl | sudo bash" kommen Tasteneingaben
+# dann nicht mehr an. Deshalb lädt sich das Skript selbst als Datei und
+# startet sich mit sudo neu - mit der Tastatur als Eingabe.
+if [ "$EUID" -ne 0 ]; then
+    SELF_FILE="$(mktemp /tmp/rpi-setup.XXXXXX)"
+    if ! curl -fsSL "$SELF_URL" -o "$SELF_FILE"; then
+        echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
+        exit 1
+    fi
+    if [ -e /dev/tty ] && { true < /dev/tty; } 2>/dev/null; then
+        exec sudo bash "$SELF_FILE" < /dev/tty
+    fi
+    exec sudo bash "$SELF_FILE"
+fi
+
+# Alter Aufruf "curl | sudo bash" auf Systemen mit use_pty: Tastatur geht nicht
+sudo_uses_pty() {
+    grep -Eqs '^[[:space:]]*Defaults[[:space:]].*!use_pty' /etc/sudoers /etc/sudoers.d/* && return 1
+    grep -Eqs '^[[:space:]]*Defaults[[:space:]].*use_pty' /etc/sudoers /etc/sudoers.d/* && return 0
+    local v
+    v="$(sudo -V 2>/dev/null | sed -n '1s/^Sudo version \([0-9.]*\).*/\1/p')"
+    [ -n "$v" ] && [ "$(printf '%s\n%s\n' "1.9.14" "$v" | sort -V | head -n1)" = "1.9.14" ]
+}
+if [ -n "${SUDO_USER:-}" ] && [ ! -t 0 ] && sudo_uses_pty; then
+    echo ""
+    echo "Dieses System braucht einen etwas anderen Startbefehl (ohne sudo):"
+    echo ""
+    echo "    ${START_CMD}"
+    echo ""
+    exit 1
+fi
+
+# Selbst heruntergeladene Kopie nach dem Lauf entfernen
+case "$0" in
+    /tmp/rpi-setup.*) SELF_COPY="$0" ;;
+    *) SELF_COPY="" ;;
+esac
 
 APP_DIR="/opt/ewp"
 THEME_DIR="/usr/share/plymouth/themes/ewp"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+trap 'rm -rf "$TMP_DIR"; [ -n "$SELF_COPY" ] && rm -f "$SELF_COPY"' EXIT
 
 info() { echo ">>> $*"; }
 warn() { echo "    WARNUNG: $*"; }
@@ -20,10 +64,6 @@ warn() { echo "    WARNUNG: $*"; }
 # ============================================================
 # Grundprüfungen
 # ============================================================
-if [ "$EUID" -ne 0 ]; then
-    echo "FEHLER: Bitte mit sudo ausführen."
-    exit 1
-fi
 
 TARGET_USER="${SUDO_USER:-}"
 if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = "root" ]; then
