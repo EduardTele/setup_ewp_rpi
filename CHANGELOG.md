@@ -1,0 +1,19 @@
+# Changelog – EWP Backup-Tool (`usb_backup.py`)
+
+Die Versionsnummer steht in `usb_backup.py` (`APP_VERSION`) und wird im Programmfenster neben dem Titel angezeigt.
+Schema: **Hauptversion.Funktion.Fehlerbehebung** – z. B. 2.1.0 für eine neue Funktion, 2.0.1 für einen Fehlerfix.
+
+## 2.0.0 – 02.12.2026
+- Ein gemeinsamer Fortschrittsbalken für das ganze Backup, unterteilt in **Vorbereiten**, **Daten kopieren** und **Verkleinern & Prüfen**
+- Gesamte Restzeit statt Restzeit je Abschnitt
+- Fortschritt auch beim Anlegen der Image-Datei (exFAT/FAT) und beim Prüfen des Images
+- Versionsnummer im Fenster, im Protokoll und in der Installer-Ausgabe
+
+## 1.1.0
+- Grafische Oberfläche statt Terminal
+- Abfrage bei vorhandenem Backup: überschreiben oder als `pi_backup(2).img` speichern
+- Sicheres Überschreiben: altes Backup bleibt bis zum Erfolg erhalten
+- Platz- und FAT32-Prüfung, Abbrechen-Knopf, Protokoll, sicheres Auswerfen
+
+## 1.0.0
+- Terminal-Skript `USB_Backup.sh` mit Fortschrittsanzeige in whiptail

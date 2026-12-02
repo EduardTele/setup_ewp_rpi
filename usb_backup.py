@@ -9,6 +9,8 @@ Nutzt RonR image-backup im Hintergrund und zeigt:
   - Fortschrittsbalken, Geschwindigkeit, Laufzeit, Restzeit
   - Protokoll aller Meldungen, bleibt am Ende sichtbar
   - Sicheres Auswerfen des Sticks
+
+Version: siehe APP_VERSION / CHANGELOG.md
 """
 import os
 import re
@@ -22,6 +24,8 @@ import threading
 import subprocess
 import tkinter as tk
 from tkinter import ttk
+
+APP_VERSION = "2.0.0"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "backup-icon.png")
@@ -194,7 +198,7 @@ class BackupApp:
         self.log_lines = []
         self.log_file = None
 
-        root.title("EWP Touch – System-Backup")
+        root.title("EWP Touch – System-Backup v%s" % APP_VERSION)
         root.configure(bg=COL["bg"])
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         if sw <= 1024 or sh <= 600:
@@ -239,8 +243,12 @@ class BackupApp:
             tk.Label(head, image=self.icon, bg=COL["bg"]).pack(side="left", padx=(0, 12))
         box = tk.Frame(head, bg=COL["bg"])
         box.pack(side="left", fill="x", expand=True)
-        tk.Label(box, text="System-Backup", font=(FONT, 20, "bold"),
-                 fg=COL["text"], bg=COL["bg"]).pack(anchor="w")
+        trow = tk.Frame(box, bg=COL["bg"])
+        trow.pack(anchor="w")
+        tk.Label(trow, text="System-Backup", font=(FONT, 20, "bold"),
+                 fg=COL["text"], bg=COL["bg"]).pack(side="left")
+        tk.Label(trow, text="v" + APP_VERSION, font=(FONT, 10), fg=COL["muted"],
+                 bg=COL["bg"]).pack(side="left", padx=(8, 0), pady=(8, 0))
         self.subtitle = tk.Label(box, text="Sicherung auf USB-Stick", font=(FONT, 11),
                                  fg=COL["muted"], bg=COL["bg"])
         self.subtitle.pack(anchor="w")
@@ -483,13 +491,29 @@ class BackupApp:
         self.keep_old = keep_old
         self.phase = "prep"
         self.start_time = time.time()
-        self.copy_start = None
-        self.last_pct = 0
-        self.prep_target = needed_image_bytes()
-        self.write_base = written_bytes(self.stick["disk"])
-        self.listing = False
-        self.prep_rest = None
+        self.phase_start = time.time()
+        self.copy_pct = 0
+        self.copy_started = False
+        self.resize_count = 0
+        self.check_pass = 0
+        self.shown = 0.0
         self.log_lines = []
+
+        # --- Gewichtung der Abschnitte im Gesamtbalken ---
+        fs = self.stick["fstype"].lower()
+        self.zero_fill = fs in ("vfat", "exfat", "msdos")   # Image muss mit Nullen gefüllt werden
+        self.prep_target = needed_image_bytes()
+        sysz = system_size()
+        w_prep = self.prep_target if self.zero_fill else self.prep_target * 0.03
+        w_copy = sysz * 1.25
+        w_final = sysz * 0.30
+        total = float(w_prep + w_copy + w_final) or 1.0
+        self.segs = [("prep", "Vorbereiten", w_prep / total * 0.99),
+                     ("copy", "Daten kopieren", w_copy / total * 0.99),
+                     ("final", "Verkleinern & Prüfen", w_final / total * 0.99)]
+        self.frac = {"prep": 0.0, "copy": 0.0, "final": 0.0}
+        self.write_base = written_bytes(self.stick["disk"])
+
         try:
             os.makedirs(LOG_DIR, exist_ok=True)
             name = datetime.datetime.now().strftime("backup_%Y%m%d_%H%M%S.log")
@@ -503,30 +527,20 @@ class BackupApp:
 
         top = self.card(self.body)
         top.pack(fill="x")
-        self.phase_lbl = tk.Label(top, text="Image-Datei wird angelegt …", font=(FONT, 15, "bold"),
-                                  fg=COL["text"], bg=COL["card"])
+        self.phase_lbl = tk.Label(top, text="", font=(FONT, 15, "bold"), fg=COL["text"], bg=COL["card"])
         self.phase_lbl.pack(anchor="w", padx=16, pady=(10, 6))
         row = tk.Frame(top, bg=COL["card"])
         row.pack(fill="x", padx=16)
-        self.pbar = ttk.Progressbar(row, style="EWP.Horizontal.TProgressbar", maximum=100)
-        self.pbar.pack(side="left", fill="x", expand=True)
-        self.pct_lbl = tk.Label(row, text="0 %", font=(FONT, 18, "bold"), fg=COL["accent"],
-                                bg=COL["card"], width=5, anchor="e")
-        self.pct_lbl.pack(side="right", padx=(10, 0))
+        self.bar_cv = tk.Canvas(row, height=56, bg=COL["card"], highlightthickness=0, bd=0)
+        self.bar_cv.pack(side="left", fill="x", expand=True)
+        self.bar_cv.bind("<Configure>", lambda e: self.draw_bar())
+        self.pct_lbl = tk.Label(row, text="0 %", font=(FONT, 20, "bold"), fg=COL["accent"],
+                                bg=COL["card"], width=5, anchor="ne")
+        self.pct_lbl.pack(side="right", padx=(10, 0), anchor="n")
         self.detail_lbl = tk.Label(top, text="", font=(FONT, 12), fg=COL["muted"], bg=COL["card"])
-        self.detail_lbl.pack(anchor="w", padx=16, pady=(6, 0))
+        self.detail_lbl.pack(anchor="w", padx=16, pady=(2, 0))
         self.time_lbl = tk.Label(top, text="", font=(FONT, 12), fg=COL["muted"], bg=COL["card"])
-        self.time_lbl.pack(anchor="w", padx=16, pady=(0, 6))
-
-        steps = tk.Frame(top, bg=COL["card"])
-        steps.pack(fill="x", padx=16, pady=(0, 10))
-        self.step_lbls = {}
-        for key, text in (("prep", "Vorbereiten"), ("copy", "Dateien kopieren"),
-                          ("final", "Verkleinern & prüfen"), ("eject", "Stick auswerfen")):
-            lbl = tk.Label(steps, text="○ " + text, font=(FONT, 11), fg=COL["muted"], bg=COL["card"])
-            lbl.pack(side="left", padx=(0, 16))
-            self.step_lbls[key] = (lbl, text)
-        self.set_step("prep")
+        self.time_lbl.pack(anchor="w", padx=16, pady=(0, 10))
 
         self.log_box(self.body, height=5).pack(fill="both", expand=True, pady=(8, 0))
         bar = tk.Frame(self.body, bg=COL["bg"])
@@ -534,104 +548,129 @@ class BackupApp:
         self.cancel_btn = self.button(bar, "Backup abbrechen", self.ask_cancel, kind="danger")
         self.cancel_btn.pack(side="right")
 
-        self.log("Backup gestartet: %s" % os.path.basename(final_target), "info")
+        self.log("EWP Backup v%s – Backup gestartet: %s" % (APP_VERSION, os.path.basename(final_target)), "info")
         if keep_old:
             self.log("Altes Backup bleibt erhalten, bis das neue fertig ist.", "info")
-        self.log("Zu sichern: %s" % fmt_gb(system_size()), "info")
+        self.log("Zu sichern: %s  ·  Stick: %s" % (fmt_gb(sysz), fs.upper() or "?"), "info")
 
+        self.update_phase_label()
         threading.Thread(target=self.worker, daemon=True).start()
         self.tick()
 
-    def set_step(self, active):
-        order = ["prep", "copy", "final", "eject"]
-        idx = order.index(active) if active in order else len(order)
-        for i, key in enumerate(order):
-            lbl, text = self.step_lbls[key]
-            if i < idx:
-                lbl.configure(text="✓ " + text, fg=COL["ok"])
-            elif i == idx:
-                lbl.configure(text="● " + text, fg=COL["accent"])
+    # ---------- Gesamtfortschritt ----------
+    def overall(self):
+        val = sum(self.frac[k] * w for k, _, w in self.segs)
+        if self.phase == "eject":
+            val = 0.995
+        return min(1.0, val)
+
+    def draw_bar(self):
+        cv = getattr(self, "bar_cv", None)
+        if cv is None or not cv.winfo_exists():
+            return
+        w = cv.winfo_width()
+        if w < 50:
+            return
+        cv.delete("all")
+        y0, y1 = 2, 28
+        cv.create_rectangle(0, y0, w, y1, fill=COL["card2"], outline="")
+        cv.create_rectangle(0, y0, int(w * self.shown), y1, fill=COL["accent"], outline="")
+        order = [k for k, _, _ in self.segs]
+        cur = order.index(self.phase) if self.phase in order else len(order)
+        acc, last_end = 0.0, -20
+        for i, (key, label, wf) in enumerate(self.segs):
+            sx = acc * w
+            if i > 0:
+                cv.create_line(sx, y0, sx, y1, fill=COL["card"], width=3)
+            if i < cur:
+                txt, col = "✓ " + label, COL["ok"]
+            elif i == cur:
+                txt, col = "● " + label, COL["accent"]
             else:
-                lbl.configure(text="○ " + text, fg=COL["muted"])
+                txt, col = "○ " + label, COL["muted"]
+            x = max(sx, last_end + 14)
+            item = cv.create_text(x, 44, text=txt, fill=col, anchor="w", font=(FONT, 11))
+            bbox = cv.bbox(item)
+            last_end = bbox[2] if bbox else x
+            acc += wf
+
+    def update_phase_label(self):
+        names = {"prep": "Schritt 1 von 3:  Vorbereiten", "copy": "Schritt 2 von 3:  Daten kopieren",
+                 "final": "Schritt 3 von 3:  Verkleinern & Prüfen", "eject": "USB-Stick wird sicher ausgeworfen …"}
+        self.phase_lbl.configure(text=names.get(self.phase, ""))
 
     def tick(self):
         if not self.running:
             return
-        elapsed = time.time() - self.start_time
-        txt = "Laufzeit: %s" % fmt_time(elapsed)
+        now = time.time()
+        elapsed = now - self.start_time
+        in_phase = now - self.phase_start
+
         if self.phase == "prep":
-            self.update_prep(elapsed)
-            if self.prep_rest is not None:
-                txt += "     ·     Restzeit Vorbereiten: ca. %s" % fmt_time(self.prep_rest)
-        elif self.phase == "copy" and self.copy_start and 0 < self.last_pct < 100:
-            copy_el = time.time() - self.copy_start
-            rest = copy_el * (100 - self.last_pct) / self.last_pct
-            txt += "     ·     Restzeit Kopieren: ca. %s" % fmt_time(rest)
-        elif self.phase == "copy":
-            txt += "     ·     Dateiliste wird erstellt …" if self.listing else ""
+            self.tick_prep(elapsed, in_phase)
+        elif self.phase == "copy" and not self.copy_started:
+            # rsync erstellt die Dateiliste: kleiner, langsam wachsender Anteil
+            self.frac["copy"] = min(0.08, in_phase / 60.0 * 0.08)
+            self.detail_lbl.configure(text="Dateiliste wird erstellt …")
         elif self.phase == "final":
-            txt += "     ·     fast fertig"
+            base = min(0.95, 0.15 * self.resize_count + 0.10 * self.check_pass)
+            self.frac["final"] = min(base + 0.09, 0.98, max(self.frac["final"], base) + 0.003)
+            if self.check_pass:
+                self.detail_lbl.configure(text="Image wird geprüft (Prüfschritt %d von 5)" % self.check_pass)
+            else:
+                self.detail_lbl.configure(text="Image wird verkleinert (Durchgang %d von 3)" % max(1, self.resize_count))
+
+        self.shown = max(self.shown, self.overall())
+        self.pct_lbl.configure(text="%d %%" % int(self.shown * 100))
+        self.draw_bar()
+
+        txt = "Laufzeit: %s" % fmt_time(elapsed)
+        if self.shown > 0.02 and elapsed > 15 and self.phase != "eject":
+            rest = elapsed * (1 - self.shown) / self.shown
+            txt += "     ·     Restzeit gesamt: ca. %s" % fmt_time(rest)
+        else:
+            txt += "     ·     Restzeit wird berechnet …"
         self.time_lbl.configure(text=txt)
         self.root.after(1000, self.tick)
 
-    def update_prep(self, elapsed):
-        self.prep_rest = None
+    def tick_prep(self, elapsed, in_phase):
         now = written_bytes(self.stick["disk"])
-        if now is None or self.write_base is None or self.prep_target <= 0:
-            self.detail_lbl.configure(text="Image-Datei wird angelegt …")
-            return
-        done = max(0, now - self.write_base)
-        pct = min(99, int(done * 100 / self.prep_target))
-        self.pbar.configure(value=pct)
-        self.pct_lbl.configure(text="%d %%" % pct)
-        speed = done / elapsed if elapsed > 0 else 0
-        if pct >= 99:
-            self.phase_lbl.configure(text="Image wird formatiert …")
-            self.detail_lbl.configure(text="Dateisysteme werden im Image angelegt")
-            return
-        det = "Angelegt: %s von %s" % (fmt_gb(done), fmt_gb(self.prep_target))
-        if speed > 0:
-            det += "     ·     %.2f MB/s" % (speed / 1024 / 1024)
-        self.detail_lbl.configure(text=det.replace(".", ","))
-        if speed > 0 and elapsed > 5:
-            self.prep_rest = (self.prep_target - done) / speed
-
-    def set_listing(self, on):
-        """Unbestimmter Balken, solange rsync die Dateiliste erstellt."""
-        if on and not self.listing:
-            self.listing = True
-            self.pbar.configure(mode="indeterminate", value=0)
-            self.pbar.start(15)
-            self.pct_lbl.configure(text="")
-            self.detail_lbl.configure(text="Dateiliste wird erstellt …")
-        elif not on and self.listing:
-            self.listing = False
-            self.pbar.stop()
-            self.pbar.configure(mode="determinate", value=0)
+        if self.zero_fill and now is not None and self.write_base is not None and self.prep_target > 0:
+            done = max(0, now - self.write_base)
+            f = min(0.97, done / float(self.prep_target) * 0.97)
+            if f >= 0.97:
+                self.frac["prep"] = min(0.995, max(self.frac["prep"], 0.97) + 0.002)
+                self.detail_lbl.configure(text="Image wird formatiert …")
+            else:
+                self.frac["prep"] = max(self.frac["prep"], f)
+                speed = done / elapsed if elapsed > 0 else 0
+                det = "Image-Datei anlegen: %s von %s" % (fmt_gb(done), fmt_gb(self.prep_target))
+                if speed > 0:
+                    det += "     ·     %s MB/s" % ("%.2f" % (speed / 1024 / 1024)).replace(".", ",")
+                self.detail_lbl.configure(text=det)
+        else:
+            self.frac["prep"] = min(0.95, in_phase / 20.0)
+            self.detail_lbl.configure(text="Image-Datei wird angelegt und formatiert …")
 
     def set_phase(self, phase):
         if phase == self.phase:
             return
+        order = ["prep", "copy", "final", "eject"]
+        # vorherige Abschnitte als fertig markieren
+        for k in order[:order.index(phase)]:
+            if k in self.frac:
+                self.frac[k] = 1.0
         self.phase = phase
-        self.set_step(phase)
+        self.phase_start = time.time()
+        self.update_phase_label()
         if phase == "copy":
-            self.copy_start = time.time()
-            self.phase_lbl.configure(text="Dateien werden kopiert …")
-            self.log("Image angelegt, Kopieren gestartet", "info")
-            self.set_listing(True)
+            self.log("Image angelegt, Dateiliste wird erstellt", "info")
         elif phase == "final":
-            self.set_listing(False)
-            self.phase_lbl.configure(text="Image wird verkleinert und geprüft …")
-            self.detail_lbl.configure(text="Das kann einige Minuten dauern.")
-            self.pct_lbl.configure(text="")
-            self.pbar.configure(mode="indeterminate")
-            self.pbar.start(15)
             self.log("Kopieren abgeschlossen, Image wird verkleinert und geprüft", "info")
         elif phase == "eject":
-            self.pbar.stop()
-            self.pbar.configure(mode="determinate", value=99)
-            self.phase_lbl.configure(text="USB-Stick wird sicher ausgeworfen …")
-            self.detail_lbl.configure(text="")
+            self.detail_lbl.configure(text="Daten werden fertig geschrieben …")
+        self.shown = max(self.shown, self.overall())
+        self.draw_bar()
 
     # ---------- Hintergrund-Arbeit ----------
     def worker(self):
@@ -715,25 +754,30 @@ class BackupApp:
                 self.set_phase("copy")
             pct = int(m.group(2))
             done = int(re.sub(r"\D", "", m.group(1)) or 0)
-            if self.listing and (done > 0 or pct > 0):
-                self.set_listing(False)
-                self.copy_start = time.time()
-            if self.listing:
+            if not self.copy_started and (done > 0 or pct > 0):
+                self.copy_started = True
+                self.log("Dateiliste fertig, Kopieren gestartet", "info")
+            if not self.copy_started:
                 return
-            self.last_pct = pct
-            self.pbar.configure(value=pct)
-            self.pct_lbl.configure(text="%d %%" % pct)
+            self.copy_pct = pct
+            self.frac["copy"] = max(self.frac["copy"], 0.08 + 0.92 * pct / 100.0)
             total = done * 100 / pct if pct else 0
-            det = "Kopiert: %s" % fmt_gb(done)
+            det = "Daten kopieren: %s" % fmt_gb(done)
             if total:
                 det += " von ca. %s" % fmt_gb(total)
-            det += "     ·     %s" % m.group(3).replace("MB/s", " MB/s").replace("kB/s", " kB/s")
+            det += "     ·     %s" % m.group(3).replace("MB/s", " MB/s").replace("kB/s", " kB/s").replace(".", ",")
             self.detail_lbl.configure(text=det)
             return
-        if self.phase in ("prep", "copy") and any(h in line for h in FINALIZE_HINTS) and self.copy_start:
-            self.set_phase("final")
         if self.phase == "prep" and "Starting full backup" in line:
             self.set_phase("copy")
+        if self.phase in ("prep", "copy") and self.copy_started and any(h in line for h in FINALIZE_HINTS):
+            self.set_phase("final")
+        if self.phase == "final":
+            if line.startswith("resize2fs "):
+                self.resize_count = min(3, self.resize_count + 1)
+            pm = re.match(r"Pass (\d)", line)
+            if pm:
+                self.check_pass = min(5, int(pm.group(1)))
         tag = "err" if re.search(r"(?i)error|fehler|unable|failed|aborted|corrupt", line) else ""
         self.log(line, tag)
 
@@ -772,10 +816,6 @@ class BackupApp:
     # ---------- Bildschirm 5: Ergebnis ----------
     def show_done(self, res):
         self.running = False
-        try:
-            self.pbar.stop()
-        except tk.TclError:
-            pass
         duration = fmt_time(time.time() - self.start_time)
         ok = res["ok"]
         if ok:
