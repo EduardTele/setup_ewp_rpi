@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.7.0"   # Ersatzwert - maßgeblich ist version.xml
+SETUP_VERSION="1.8.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -33,19 +33,15 @@ warn() { echo "    WARNUNG: $*"; }
 . /etc/os-release
 CODENAME="${VERSION_CODENAME:-unknown}"
 
-MODULES=(vnc ssh_user backup bootscreen updater)
+MODULES=(vnc ssh_user backup bootscreen updater netfix_on)
 declare -A TITLES=(
     [vnc]="VNC-Server aktivieren"
     [ssh_user]="SSH aktivieren + Benutzer pi / Passwort pi"
     [backup]="Backup-Tool installieren / aktualisieren"
     [bootscreen]="Bootscreen einrichten"
     [updater]="Updater installieren / aktualisieren"
-    [eth_on]="Ethernet-SSH-Offline-Fix aktivieren"
-    [eth_off]="Ethernet-SSH-Offline-Fix deaktivieren"
-    [eth_status]="Ethernet-SSH-Offline-Fix: Status"
-    [eee_on]="EEE abschalten (dtparam=eee=off eintragen)"
-    [eee_off]="EEE wieder einschalten (Eintrag entfernen)"
-    [eee_status]="EEE: Status"
+    [netfix_on]="Netzwerk-Fix einschalten"
+    [netfix_off]="Netzwerk-Fix ausschalten"
 )
 
 # Ethernet-SSH-Offline-Fix (NetworkManager, Bookworm/Trixie)
@@ -466,46 +462,6 @@ do_eth_off() {
     fi
 }
 
-do_eth_status() {
-    local p=0 c=0 dev
-    if command -v nmcli >/dev/null 2>&1 && [ -n "$(eth_profile_uuids)" ]; then p=1; fi
-    [ -f "$ETH_CONF" ] && c=1
-    if [ "$p" -eq 1 ] && [ "$c" -eq 1 ]; then
-        echo "Status: AKTIV"
-    elif [ "$p" -eq 1 ] || [ "$c" -eq 1 ]; then
-        echo "Status: TEILWEISE aktiv - bitte erneut aktivieren oder deaktivieren"
-    else
-        echo "Status: NICHT aktiv"
-    fi
-    echo "  Profil ${ETH_PROFILE}: $([ "$p" -eq 1 ] && echo vorhanden || echo fehlt)"
-    if [ "$p" -eq 1 ]; then
-        dev="$(nmcli -g GENERAL.DEVICES con show "$ETH_PROFILE" 2>/dev/null)"
-        echo "    gerade aktiv auf: ${dev:-keiner Schnittstelle (kein Kabel?)}"
-    fi
-    echo "  ${ETH_CONF}: $([ "$c" -eq 1 ] && echo vorhanden || echo fehlt)"
-    echo "  NetworkManager: $(nm_running && echo läuft || echo läuft nicht)"
-    echo ""
-    echo "=== nmcli device status ==="
-    if command -v nmcli >/dev/null 2>&1 && nm_running; then
-        nmcli device status
-    else
-        echo "(nicht verfügbar)"
-    fi
-    echo ""
-    echo "=== IPv4-Adressen der Ethernet-Schnittstellen ==="
-    local devs=""
-    if command -v nmcli >/dev/null 2>&1 && nm_running; then
-        devs="$(nmcli -g DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="ethernet" {print $1}')"
-    fi
-    [ -n "$devs" ] || devs="$(ls /sys/class/net | grep -E '^(eth|en)')"
-    for dev in $devs; do
-        a="$(ip -4 -o addr show dev "$dev" 2>/dev/null | awk '{print $4}' | paste -sd ' ' -)"
-        echo "  ${dev}: ${a:-keine IPv4-Adresse}"
-    done
-    [ -n "$devs" ] || echo "  keine Ethernet-Schnittstelle gefunden"
-    return 0
-}
-
 # ============================================================
 # EEE abschalten (Pi 3B+, Netzwerkchip lan78xx)
 # ============================================================
@@ -541,24 +497,22 @@ do_eee_off() {
     echo "    Wird nach einem Neustart aktiv."
 }
 
-do_eee_status() {
-    if eee_present; then
-        echo "Status: EEE ist ABGESCHALTET (${EEE_LINE} in ${CONFIG})"
+# ============================================================
+# Netzwerk-Fix = Ethernet-Link-Local (nur mit NetworkManager) + EEE aus
+# ============================================================
+do_netfix_on() {
+    if nm_running; then
+        do_eth_on
     else
-        echo "Status: EEE ist NICHT abgeschaltet (Standard)"
+        info "Ethernet: kein NetworkManager (z. B. Buster) - nicht nötig,"
+        echo "    dhcpcd nutzt ohne Router von selbst Link-Local-Adressen."
     fi
-    echo "  Modell: $( { tr -d '\0' < /proc/device-tree/model; } 2>/dev/null || echo unbekannt)"
-    if command -v ethtool >/dev/null 2>&1; then
-        local dev
-        for dev in $(ls /sys/class/net | grep -E '^(eth|en)'); do
-            echo ""
-            echo "=== ethtool --show-eee ${dev} ==="
-            ethtool --show-eee "$dev" 2>&1 | head -n 6
-        done
-    fi
-    echo ""
-    echo "Änderungen am EEE wirken erst nach einem Neustart."
-    return 0
+    do_eee_on
+}
+
+do_netfix_off() {
+    do_eth_off
+    do_eee_off
 }
 
 # ============================================================
@@ -678,25 +632,14 @@ step() {
     return 1
 }
 
-# Schritt ohne Eintrag in die Statusliste (z. B. Statusanzeige, Ethernet-Fix)
-step_quiet() {
-    "${AS_ROOT[@]}" bash "$SELF_FILE" --do "$1" "$MENU_TMP" < /dev/null
-}
-
-# Zusatzoptionen für "Alles einrichten" (eth_on, eee_on) - am Ende ausgeführt,
-# damit der Neustart von NetworkManager die anderen Schritte nicht stört
-EXTRA_STEPS=()
-[ "${EWP_ETH_FIX:-0}" = "1" ] && EXTRA_STEPS+=(eth_on)
-[ "${EWP_EEE_OFF:-0}" = "1" ] && EXTRA_STEPS+=(eee_on)
-
 all_steps() {
     local failed=0
-    for m in "${MODULES[@]}" "${EXTRA_STEPS[@]}"; do
+    for m in "${MODULES[@]}"; do
         step "$m" || failed=1
     done
     echo ""
     echo "=== Zusammenfassung ==="
-    for m in "${MODULES[@]}" "${EXTRA_STEPS[@]}"; do
+    for m in "${MODULES[@]}"; do
         printf "  %-46s %s\n" "${TITLES[$m]}" "$(get_status "$m")"
     done
     return $failed
@@ -717,6 +660,15 @@ eth_state() {   # aktiv | teilweise | aus
 
 eee_state() {   # aktiv | aus
     grep -Eqs '^[[:space:]]*dtparam=eee=off[[:space:]]*$' "$(boot_config)" && echo aktiv || echo aus
+}
+
+netfix_state() {   # an | aus | teilweise
+    local e x
+    x="$(eee_state)"
+    if systemctl is-active --quiet NetworkManager 2>/dev/null; then e="$(eth_state)"; else e="$x"; fi
+    if [ "$e" = "aktiv" ] && [ "$x" = "aktiv" ]; then echo an
+    elif [ "$e" = "aus" ] && [ "$x" = "aus" ]; then echo aus
+    else echo teilweise; fi
 }
 
 label() {
@@ -759,18 +711,30 @@ term_size() {
     [[ "$TERM_COLS" =~ ^[0-9]+$ ]] || TERM_COLS=80
 }
 
+# Fensterhöhe passend zum Text (Zeilen + Rahmen und Knöpfe)
+box_height() {
+    local n
+    n="$(printf '%b\n' "$1" | wc -l)"
+    n=$(( n + 6 ))
+    [ "$n" -lt 8 ] && n=8
+    [ "$n" -gt 22 ] && n=22
+    echo "$n"
+}
+
 ui_yesno() {   # ui_yesno "Text" -> 0 = Ja, 1 = Nein
+    local h; h="$(box_height "$1")"
     case "$UI" in
-        dialog)   dialog --title "$TITLE" --yes-label "Ja" --no-label "Nein" --yesno "$1" 9 64 < /dev/tty > /dev/tty 2>&1 ;;
-        whiptail) whiptail --title "$TITLE" --yes-button "Ja" --no-button "Nein" --yesno "$1" 9 64 < /dev/tty > /dev/tty 2>&1 ;;
+        dialog)   dialog --title "$TITLE" --yes-label "Ja" --no-label "Nein" --yesno "$1" "$h" 78 < /dev/tty > /dev/tty 2>&1 ;;
+        whiptail) whiptail --title "$TITLE" --yes-button "Ja" --no-button "Nein" --yesno "$1" "$h" 78 < /dev/tty > /dev/tty 2>&1 ;;
         *)        local a; read -r -p "$1 [J/n] " a < /dev/tty || a="j"; [[ ! "$a" =~ ^[nN] ]] ;;
     esac
 }
 
 ui_msg() {
+    local h; h="$(box_height "$1")"
     case "$UI" in
-        dialog)   dialog --title "$TITLE" --msgbox "$1" 10 64 < /dev/tty > /dev/tty 2>&1 ;;
-        whiptail) whiptail --title "$TITLE" --msgbox "$1" 10 64 < /dev/tty > /dev/tty 2>&1 ;;
+        dialog)   dialog --title "$TITLE" --msgbox "$1" "$h" 78 < /dev/tty > /dev/tty 2>&1 ;;
+        whiptail) whiptail --title "$TITLE" --msgbox "$1" "$h" 78 < /dev/tty > /dev/tty 2>&1 ;;
         *)        echo "$1"; read -r -p "Enter drücken ..." _ < /dev/tty || true ;;
     esac
 }
@@ -794,32 +758,6 @@ run_box() {    # run_box "Überschrift" befehl...
     return $rc
 }
 
-# Untermenü: gibt den gewählten Eintrag aus, "" bei "Zurück"
-ui_submenu() {   # ui_submenu "Text" "Vorauswahl" tag1 item1 ...
-    local text="$1" def="$2"; shift 2
-    local d=()
-    [ -n "$def" ] && d=(--default-item "$def")
-    case "$UI" in
-        dialog)
-            dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "Zurück" "${d[@]}" \
-                --menu "$text" 22 78 5 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "" ;;
-        whiptail)
-            whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Zurück" "${d[@]}" \
-                --menu "$text" 22 78 5 "$@" 3>&1 1>&2 2>&3 < /dev/tty || echo "" ;;
-        *)
-            {
-                echo ""
-                echo -e "$text"
-                echo ""
-                while [ $# -gt 0 ]; do printf "  %s) %s\n" "$1" "$2"; shift 2; done
-                echo ""
-            } >&2
-            local c
-            read -r -p "Auswahl: " c < /dev/tty || c=""
-            echo "$c" ;;
-    esac
-}
-
 network_warning() {
     if [ -n "${SSH_CONNECTION:-}" ]; then
         ui_yesno "Du bist gerade per SSH verbunden.\n\nNetworkManager wird gleich neu gestartet - die SSH-Verbindung\nkann dabei kurz abreißen. Verbinde dich danach einfach neu:\n    ssh pi@raspberrypi.local\n\nFortfahren?"
@@ -828,88 +766,19 @@ network_warning() {
     fi
 }
 
-eth_menu() {
-    local c def="" st
-    while true; do
-        case "$(eth_state)" in
-            aktiv) st="AKTIV" ;; teilweise) st="TEILWEISE aktiv" ;; *) st="nicht aktiv" ;;
-        esac
-        c="$(ui_submenu "Ethernet-SSH-Offline-Fix  -  Status: ${st}\n\nFür den Pi direkt per Kabel am PC (ohne Router): Ethernet nutzt\nLink-Local-Adressen (169.254.x.x / fe80::) statt DHCP, die SSH-Verbindung\nüber raspberrypi.local bricht nicht mehr ab.\n\nACHTUNG: Solange der Fix aktiv ist, bekommt der Pi per Kabel am Router\nKEINE IP-Adresse. WLAN funktioniert normal weiter." "$def" \
-            "1" "Aktivieren" \
-            "2" "Deaktivieren" \
-            "3" "Status anzeigen" \
-            "0" "Zurück")"
-        def="$c"
-        case "$c" in
-            1)  if ! systemctl is-active --quiet NetworkManager 2>/dev/null; then
-                    ui_msg "NetworkManager läuft auf diesem System nicht\n(z. B. Buster mit dhcpcd). Der Fix ist für Bookworm/Trixie gedacht."
-                elif network_warning; then
-                    run_box "${TITLES[eth_on]}" step_quiet eth_on
-                fi ;;
-            2)  network_warning && run_box "${TITLES[eth_off]}" step_quiet eth_off ;;
-            3)  run_box "${TITLES[eth_status]}" step_quiet eth_status ;;
-            *)  return ;;
-        esac
-    done
-}
+NETFIX_INFO="Für den Pi direkt per Kabel am PC (ohne Router): stabile SSH-Verbindung\nüber raspberrypi.local, außerdem wird EEE abgeschaltet (Pi 3B+).\n\nACHTUNG: Solange der Fix an ist, bekommt der Pi per Kabel am Router\nKEINE IP-Adresse. WLAN funktioniert normal weiter."
 
-eee_menu() {
-    local c def="" st
-    while true; do
-        [ "$(eee_state)" = "aktiv" ] && st="EEE ist ABGESCHALTET" || st="EEE ist eingeschaltet (Standard)"
-        c="$(ui_submenu "EEE abschalten  -  Status: ${st}\n\nBeim Pi 3B+ (Netzwerkchip lan78xx) kann \"Energy Efficient Ethernet\"\nzu Verbindungsabbrüchen führen. Aktivieren trägt dtparam=eee=off in\ndie config.txt ein.\n\nÄnderungen wirken erst nach einem Neustart." "$def" \
-            "1" "Aktivieren (EEE abschalten)" \
-            "2" "Deaktivieren (EEE wieder einschalten)" \
-            "3" "Status anzeigen" \
-            "0" "Zurück")"
-        def="$c"
-        case "$c" in
-            1|2) local s=eee_on; [ "$c" = "2" ] && s=eee_off
-                 if run_box "${TITLES[$s]}" step "$s" && \
-                    ui_yesno "Die Änderung wirkt erst nach einem Neustart.\n\nJetzt neu starten?"; then
-                     do_reboot
-                 fi ;;
-            3)   run_box "${TITLES[eee_status]}" step_quiet eee_status ;;
-            *)   return ;;
-        esac
-    done
-}
-
-# Zusatzoptionen für "Alles einrichten" wählen (setzt EXTRA_STEPS). 1 = Zurück
-choose_extras() {
-    local items=() res x
-    EXTRA_STEPS=()
-    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
-        items+=("eth" "Ethernet-SSH-Offline-Fix (Pi direkt am PC)" "off")
+netfix_toggle() {
+    local st; st="$(netfix_state)"
+    if [ "$st" = "an" ]; then
+        ui_yesno "Netzwerk-Fix ist AN.\n\nAusschalten? Danach bekommt der Pi per Kabel am Router wieder\neine IP-Adresse. Wirkt vollständig nach einem Neustart." || return
+        network_warning || return
+        run_box "${TITLES[netfix_off]}" step netfix_off
+    else
+        ui_yesno "Netzwerk-Fix ist $([ "$st" = "teilweise" ] && echo "nur TEILWEISE an" || echo "AUS").\n\nEinschalten?\n\n${NETFIX_INFO}" || return
+        network_warning || return
+        run_box "${TITLES[netfix_on]}" step netfix_on
     fi
-    items+=("eee" "EEE abschalten (Pi 3B+, Netzwerkabbrüche)" "off")
-    local text="Zusätzliche Optionen für \"Alles einrichten\" (antippen zum An-/Abwählen).\n\nHinweis: Mit dem Ethernet-Fix bekommt der Pi per Kabel am Router\nKEINE IP-Adresse mehr (WLAN funktioniert weiter)."
-    case "$UI" in
-        dialog)
-            res="$(dialog --title "$TITLE" --ok-label "Weiter" --cancel-label "Zurück" \
-                --checklist "$text" 16 74 3 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty)" || return 1 ;;
-        whiptail)
-            res="$(whiptail --title "$TITLE" --ok-button "Weiter" --cancel-button "Zurück" \
-                --checklist "$text" 16 74 3 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty)" || return 1 ;;
-        *)
-            local a
-            if [ "${items[0]}" = "eth" ]; then
-                read -r -p "Ethernet-SSH-Offline-Fix mit einrichten? [j/N] " a < /dev/tty || a=""
-                [[ "$a" =~ ^[jJyY] ]] && res="$res eth"
-            fi
-            read -r -p "EEE abschalten (Pi 3B+)? [j/N] " a < /dev/tty || a=""
-            [[ "$a" =~ ^[jJyY] ]] && res="$res eee" ;;
-    esac
-    for x in ${res//\"/}; do
-        case "$x" in
-            eth) EXTRA_STEPS+=(eth_on) ;;
-            eee) EXTRA_STEPS+=(eee_on) ;;
-        esac
-    done
-    if [[ " ${EXTRA_STEPS[*]} " == *" eth_on "* ]]; then
-        network_warning || return 1
-    fi
-    return 0
 }
 
 do_reboot() {
@@ -929,7 +798,8 @@ ask_reboot() {
 }
 
 run_all() {
-    choose_extras || return 0
+    ui_yesno "Alles einrichten und danach neu starten?\n\nDer Netzwerk-Fix wird dabei mit eingeschaltet:\nper Kabel am Router bekommt der Pi dann KEINE IP-Adresse\n(WLAN geht weiter). Ausschalten jederzeit über Punkt 7." || return 0
+    network_warning || return 0
     if run_box "Alles einrichten" all_steps; then
         if [ "$UI" = "dialog" ]; then
             # Neustart nach 10 s, mit Knopf zum Abbrechen
@@ -956,9 +826,8 @@ show_menu() {
         "4" "$(label backup)"
         "5" "$(label bootscreen)"
         "6" "$(label updater)"
-        "7" "Ethernet-SSH-Offline-Fix  [$(eth_state)]"
-        "8" "EEE abschalten  [$(eee_state)]"
-        "9" "Neustart"
+        "7" "Netzwerk-Fix (Pi direkt am PC)  [$(netfix_state)]"
+        "8" "Neustart"
         "0" "Beenden"
     )
     local def=()
@@ -966,10 +835,10 @@ show_menu() {
     case "$UI" in
         dialog)
             dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "Beenden" "${def[@]}" \
-                --menu "$text" 22 74 10 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 21 74 9 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
         whiptail)
             whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Beenden" "${def[@]}" \
-                --menu "$text" 22 74 10 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 21 74 9 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
         *)
             {
                 echo ""
@@ -1000,9 +869,8 @@ while true; do
         4) run_box "${TITLES[backup]}" step backup ;;
         5) run_box "${TITLES[bootscreen]}" step bootscreen ;;
         6) run_box "${TITLES[updater]}" step updater ;;
-        7) eth_menu ;;
-        8) eee_menu ;;
-        9) ask_reboot ;;
+        7) netfix_toggle ;;
+        8) ask_reboot ;;
         0|"")
             if need_reboot && ui_yesno "Einige Änderungen werden erst nach einem Neustart aktiv.\n\nJetzt neu starten?"; then
                 do_reboot

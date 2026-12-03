@@ -2,6 +2,11 @@
 
 ## Setup (`install.sh`)
 
+### 1.8.0 – 03.12.2026
+- Ethernet-Fix und EEE zu einem Schalter „Netzwerk-Fix“ (an/aus) zusammengefasst
+- „Alles einrichten“ schaltet den Netzwerk-Fix automatisch mit ein
+- Frage-Fenster passen ihre Größe dem Text an
+
 ### 1.7.0 – 03.12.2026
 - Neuer Menüpunkt „Ethernet-SSH-Offline-Fix“ (Aktivieren, Deaktivieren, Status)
 - Neuer Menüpunkt „EEE abschalten“ (dtparam=eee=off)
