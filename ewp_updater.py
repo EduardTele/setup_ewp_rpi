@@ -9,22 +9,41 @@ damit Menüs und Rückfragen der Installer normal bedienbar sind.
 
 Die Projektliste steht in ~/.config/ewp-updater/projects.json. Diese Datei
 gehört dem jeweiligen System und wird bei Updates des Updaters NIE überschrieben.
+
+Versionsprüfung:
+  - Version auf GitHub: erste Zeile der Form XYZ_VERSION="1.2.3" in der Datei,
+    die der Befehl lädt (sonst ein Prüfwert über den Dateiinhalt).
+  - Installierte Version: schreiben die Installer selbst nach
+    /var/lib/ewp-updater/versions/<besitzer>_<repo>. Für andere Projekte merkt
+    sich der Updater die Version nach einem erfolgreichen Lauf (Code 0).
 """
 import os
+import re
+import sys
 import json
+import time
 import fcntl
+import queue
 import shlex
 import shutil
+import hashlib
 import datetime
+import threading
 import subprocess
+import urllib.request
 import tkinter as tk
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
 CONFIG_DIR = os.path.expanduser("~/.config/ewp-updater")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "projects.json")
+INSTALLED_FILE = os.path.join(CONFIG_DIR, "installed.json")
+SYSTEM_VERSION_DIR = "/var/lib/ewp-updater/versions"
+
+RAW_RE = re.compile(r"https://raw\.githubusercontent\.com/([^/\s\"'?]+)/([^/\s\"'?]+)/[^\s\"'?]+")
+VERSION_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*VERSION[ \t]*=[ \t]*[\"']?([0-9][0-9A-Za-z.+-]*)", re.M)
 
 DEFAULT_PROJECTS = [
     {"title": "Display-Treiber",
@@ -53,8 +72,13 @@ def load_projects():
     try:
         with open(CONFIG_FILE) as f:
             data = json.load(f)
-        projects = [{"title": str(p["title"]), "command": str(p["command"])}
-                    for p in data.get("projects", []) if p.get("title") and p.get("command")]
+        projects = []
+        for p in data.get("projects", []):
+            if p.get("title") and p.get("command"):
+                entry = {"title": str(p["title"]), "command": str(p["command"])}
+                if p.get("version_url"):
+                    entry["version_url"] = str(p["version_url"])
+                projects.append(entry)
         return projects, ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         # Defekte Datei nicht stillschweigend überschreiben, sondern sichern
@@ -80,12 +104,112 @@ def save_projects(projects):
 
 
 # ------------------------------------------------------------------
+# Versionen
+# ------------------------------------------------------------------
+def version_url(project):
+    """Adresse der Datei, aus der die Version gelesen wird (eigene Angabe oder aus dem Befehl)."""
+    own = project.get("version_url", "").strip()
+    if own:
+        return own
+    m = RAW_RE.search(project["command"])
+    return m.group(0) if m else ""
+
+
+def system_version_file(url):
+    m = RAW_RE.match(url)
+    if not m:
+        return ""
+    return os.path.join(SYSTEM_VERSION_DIR, "%s_%s" % (m.group(1), m.group(2)))
+
+
+def _load_installed():
+    try:
+        with open(INSTALLED_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def read_installed(url):
+    """Installierte Version: zuerst die Datei des Installers, sonst die vom Updater gemerkte."""
+    sf = system_version_file(url)
+    if sf:
+        try:
+            with open(sf) as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    return str(_load_installed().get(url, "")).strip()
+
+
+def mark_installed(url, version):
+    data = _load_installed()
+    data[url] = version
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = INSTALLED_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, INSTALLED_FILE)
+
+
+def fetch_remote_version(url, timeout=8):
+    """Version der Datei auf GitHub (immer frisch, ohne Zwischenspeicher)."""
+    sep = "&" if "?" in url else "?"
+    req = urllib.request.Request(url + sep + "t=%d" % int(time.time()),
+                                 headers={"Cache-Control": "no-cache", "User-Agent": "ewp-updater"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(1024 * 1024).decode("utf-8", "replace")
+    m = VERSION_RE.search(data)
+    if m:
+        return m.group(1)
+    return "#" + hashlib.sha256(data.encode("utf-8")).hexdigest()[:7]
+
+
+def _as_tuple(v):
+    if re.fullmatch(r"\d+(\.\d+)*", v or ""):
+        return tuple(int(x) for x in v.split("."))
+    return None
+
+
+def compare_versions(installed, remote):
+    """'unknown', 'same', 'newer' (GitHub neuer) oder 'older' (installiert neuer)."""
+    if not installed:
+        return "unknown"
+    if installed == remote:
+        return "same"
+    a, b = _as_tuple(installed), _as_tuple(remote)
+    if a is not None and b is not None:
+        a, b = a + (0,) * (len(b) - len(a)), b + (0,) * (len(a) - len(b))
+        if a == b:
+            return "same"
+        return "newer" if b > a else "older"
+    return "newer"
+
+
+def fmt_ver(v):
+    if not v:
+        return "?"
+    if v.startswith("#"):
+        return "Stand " + v[1:]
+    return "v" + v if v[0].isdigit() else v
+
+
+# ------------------------------------------------------------------
 # Befehl in einem Terminal-Fenster ausführen
 # ------------------------------------------------------------------
-def open_terminal(title, command):
+def open_terminal(title, command, mark_url="", mark_version=""):
+    # Nach erfolgreichem Lauf die Version merken (für Projekte ohne eigene Versionsdatei)
+    mark = ""
+    if mark_url and mark_version:
+        mark = "%s %s --mark %s %s >/dev/null 2>&1; " % (
+            shlex.quote(sys.executable or "python3"), shlex.quote(os.path.abspath(__file__)),
+            shlex.quote(mark_url), shlex.quote(mark_version))
     # Am Ende ein Fenster mit OK-Knopf (per Touch/Maus antippbar), sonst Enter
     script = (command + "; rc=$?; echo; "
-              "if [ $rc -eq 0 ]; then m='Fertig.'; else m=\"Beendet mit Fehlercode $rc.\"; fi; "
+              "if [ $rc -eq 0 ]; then " + mark + "m='Fertig.'; else m=\"Beendet mit Fehlercode $rc.\"; fi; "
               "echo \"$m\"; "
               "if command -v dialog >/dev/null 2>&1; then "
               "dialog --title 'Updater' --ok-label 'Fenster schließen' --msgbox \"$m\" 7 46; "
@@ -110,6 +234,10 @@ class UpdaterApp:
     def __init__(self, root):
         self.root = root
         self.projects, self.notice = load_projects()
+        self.remote = {}          # url -> ("ok", version) | ("error", text) | ("checking", "")
+        self.results = queue.Queue()
+        self.cards = []           # Widgets der Projektkarten in der Hauptansicht
+        self.main_visible = False
 
         root.title("EWP Touch – Updater v%s" % APP_VERSION)
         root.configure(bg=COL["bg"])
@@ -133,6 +261,9 @@ class UpdaterApp:
         self.body = tk.Frame(root, bg=COL["bg"])
         self.body.pack(fill="both", expand=True, padx=18, pady=(4, 14))
         self.show_main(self.notice)
+        self.check_all()
+        self.root.after(200, self.poll_results)
+        self.root.after(3000, self.refresh_installed)
 
     # ---------- Bausteine ----------
     def build_header(self):
@@ -158,6 +289,7 @@ class UpdaterApp:
             "primary": (COL["accent"], "#06263F", COL["accent2"]),
             "normal": (COL["btn"], COL["text"], COL["line"]),
             "danger": ("#B91C1C", "#FFFFFF", "#DC2626"),
+            "update": (COL["yellow"], "#2A1A00", "#F59E0B"),
             "ghost": (COL["bg"], COL["muted"], COL["card"]),
         }[kind]
         return tk.Button(parent, text=text, command=cmd,
@@ -170,8 +302,107 @@ class UpdaterApp:
         return tk.Frame(parent, bg=COL["card"], highlightbackground=COL["line"], highlightthickness=1)
 
     def clear(self):
+        self.main_visible = False
+        self.cards = []
         for w in self.body.winfo_children():
             w.destroy()
+
+    # ---------- Versionsprüfung ----------
+    def check_all(self):
+        for url in {version_url(p) for p in self.projects}:
+            if url:
+                self.check(url)
+
+    def check(self, url):
+        self.remote[url] = ("checking", "")
+
+        def work():
+            try:
+                self.results.put((url, ("ok", fetch_remote_version(url))))
+            except Exception:  # noqa
+                self.results.put((url, ("error", "")))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def poll_results(self):
+        changed = False
+        try:
+            while True:
+                url, res = self.results.get_nowait()
+                self.remote[url] = res
+                changed = True
+        except queue.Empty:
+            pass
+        if changed:
+            self.update_cards()
+        self.root.after(200, self.poll_results)
+
+    def refresh_installed(self):
+        # Lokale Versionsdateien regelmäßig neu lesen (z. B. nach einem Update im Terminal)
+        if self.main_visible:
+            self.update_cards()
+        self.root.after(3000, self.refresh_installed)
+
+    def project_state(self, p):
+        """-> (zustand, installiert, github)"""
+        url = version_url(p)
+        if not url:
+            return "none", "", ""
+        installed = read_installed(url)
+        kind, value = self.remote.get(url, ("checking", ""))
+        if kind == "checking":
+            return "checking", installed, ""
+        if kind == "error":
+            return "error", installed, ""
+        return compare_versions(installed, value), installed, value
+
+    def describe(self, state, installed, remote):
+        """-> (Statuszeile, Farbe, Knopftext, Knopfart)"""
+        if state == "newer":
+            return ("●  Neue Version verfügbar:  %s  →  %s" % (fmt_ver(installed), fmt_ver(remote)),
+                    COL["yellow"], "Jetzt updaten", "update")
+        if state in ("same", "older"):
+            extra = "  (neuer als GitHub)" if state == "older" else ""
+            return ("✓  Aktuell – %s%s" % (fmt_ver(installed), extra), COL["ok"], "Starten", "primary")
+        if state == "unknown":
+            return ("GitHub: %s  ·  installierte Version unbekannt" % fmt_ver(remote),
+                    COL["accent"], "Aktualisieren", "primary")
+        if state == "checking":
+            inst = ("Installiert: %s  ·  " % fmt_ver(installed)) if installed else ""
+            return (inst + "Prüfe Version auf GitHub …", COL["muted"], "Aktualisieren", "primary")
+        if state == "error":
+            inst = ("Installiert: %s  ·  " % fmt_ver(installed)) if installed else ""
+            return (inst + "GitHub nicht erreichbar", COL["muted"], "Aktualisieren", "primary")
+        return ("Keine Versionsprüfung für diesen Befehl", COL["muted"], "Starten", "primary")
+
+    def update_cards(self):
+        if not self.main_visible:
+            return
+        updates, pending, unclear = 0, 0, 0
+        for idx, (frame, status, btn) in enumerate(self.cards):
+            state, installed, remote = self.project_state(self.projects[idx])
+            text, color, btext, bkind = self.describe(state, installed, remote)
+            status.configure(text=text, fg=color)
+            colors = {"update": (COL["yellow"], "#2A1A00", "#F59E0B"),
+                      "primary": (COL["accent"], "#06263F", COL["accent2"])}[bkind]
+            btn.configure(text=btext, bg=colors[0], fg=colors[1], activebackground=colors[2],
+                          activeforeground=colors[1])
+            frame.configure(highlightbackground=COL["yellow"] if state == "newer" else COL["line"],
+                            highlightthickness=2 if state == "newer" else 1)
+            updates += state == "newer"
+            pending += state == "checking"
+            unclear += state in ("unknown", "error")
+        if pending:
+            self.subtitle.configure(text="Prüfe auf neue Versionen …", fg=COL["muted"])
+        elif updates:
+            self.subtitle.configure(text="%d Update%s verfügbar" % (updates, "s" if updates > 1 else ""),
+                                    fg=COL["yellow"])
+        elif self.projects and unclear:
+            self.subtitle.configure(text="Keine neuen Versionen gefunden", fg=COL["muted"])
+        elif self.projects:
+            self.subtitle.configure(text="Alles aktuell", fg=COL["ok"])
+        else:
+            self.subtitle.configure(text="Projekte von GitHub aktualisieren", fg=COL["muted"])
 
     def scroll_area(self, parent):
         """Rollbarer Bereich (Scrollbalken breit genug für den Finger)."""
@@ -206,7 +437,7 @@ class UpdaterApp:
     # ---------- Hauptansicht ----------
     def show_main(self, status=""):
         self.clear()
-        self.subtitle.configure(text="Projekte von GitHub aktualisieren")
+        self.subtitle.configure(text="Projekte von GitHub aktualisieren", fg=COL["muted"])
         area, inner = self.scroll_area(self.body)
         area.pack(fill="both", expand=True)
 
@@ -218,28 +449,49 @@ class UpdaterApp:
         for idx, p in enumerate(self.projects):
             c = self.card(inner)
             c.pack(fill="x", pady=4)
-            self.button(c, "Aktualisieren", lambda i=idx: self.show_confirm(i),
-                        kind="primary").pack(side="right", padx=12, pady=10)
+            btn = self.button(c, "Aktualisieren", lambda i=idx: self.show_confirm(i), kind="primary")
+            btn.pack(side="right", padx=12, pady=10)
             txt = tk.Frame(c, bg=COL["card"])
-            txt.pack(side="left", fill="x", expand=True, padx=14, pady=10)
+            txt.pack(side="left", fill="x", expand=True, padx=14, pady=8)
             tk.Label(txt, text=self.short(p["title"], 30), font=(FONT, 14, "bold"), fg=COL["text"],
                      bg=COL["card"], anchor="w").pack(anchor="w")
-            tk.Label(txt, text=self.short(p["command"], 60), font=(MONO, 9), fg=COL["muted"],
-                     bg=COL["card"], anchor="w").pack(anchor="w", pady=(2, 0))
+            status_lbl = tk.Label(txt, text="", font=(FONT, 11, "bold"), fg=COL["muted"],
+                                  bg=COL["card"], anchor="w")
+            status_lbl.pack(anchor="w", pady=(2, 0))
+            tk.Label(txt, text=self.short(p["command"], 60), font=(MONO, 8), fg=COL["muted"],
+                     bg=COL["card"], anchor="w").pack(anchor="w", pady=(1, 0))
+            self.cards.append((c, status_lbl, btn))
 
         bar = tk.Frame(self.body, bg=COL["bg"])
         bar.pack(fill="x", pady=(10, 0))
         tk.Label(bar, text=status, font=(FONT, 11), fg=COL["ok"] if status.startswith("„") else COL["yellow"],
                  bg=COL["bg"], anchor="w", justify="left", wraplength=520).pack(side="left", fill="x", expand=True)
         self.button(bar, "⚙  Einstellungen", self.show_settings).pack(side="right")
+        self.button(bar, "↻  Neu prüfen", self.recheck).pack(side="right", padx=(0, 10))
+        self.main_visible = True
+        self.update_cards()
+
+    def recheck(self):
+        self.check_all()
+        self.update_cards()
 
     def show_confirm(self, idx):
         p = self.projects[idx]
+        state, installed, remote = self.project_state(p)
         self.clear()
         c = self.card(self.body)
         c.pack(fill="both", expand=True)
-        tk.Label(c, text="„%s“ jetzt aktualisieren?" % p["title"], font=(FONT, 16, "bold"),
-                 fg=COL["text"], bg=COL["card"], wraplength=720, justify="left").pack(anchor="w", padx=16, pady=(16, 8))
+        if state == "newer":
+            head = "„%s“ auf %s aktualisieren?" % (p["title"], fmt_ver(remote))
+        elif state in ("same", "older"):
+            head = "„%s“ erneut ausführen?" % p["title"]
+        else:
+            head = "„%s“ jetzt aktualisieren?" % p["title"]
+        tk.Label(c, text=head, font=(FONT, 16, "bold"),
+                 fg=COL["text"], bg=COL["card"], wraplength=720, justify="left").pack(anchor="w", padx=16, pady=(16, 4))
+        text, color, _, _ = self.describe(state, installed, remote)
+        tk.Label(c, text=text, font=(FONT, 12, "bold"), fg=color, bg=COL["card"],
+                 wraplength=720, justify="left").pack(anchor="w", padx=16, pady=(0, 8))
         tk.Label(c, text="Es öffnet sich ein Terminal-Fenster. Dort läuft der Installer und\n"
                          "zeigt sein Menü bzw. seine Rückfragen an.",
                  font=(FONT, 12), fg=COL["muted"], bg=COL["card"], justify="left").pack(anchor="w", padx=16)
@@ -249,13 +501,17 @@ class UpdaterApp:
                  wraplength=700, justify="left", padx=10, pady=8).pack(anchor="w", padx=16, fill="x")
         bar = tk.Frame(self.body, bg=COL["bg"])
         bar.pack(fill="x", pady=(10, 0))
-        self.button(bar, "Jetzt aktualisieren", lambda: self.run_project(idx), kind="primary").pack(side="right")
+        _, _, btext, bkind = self.describe(state, installed, remote)
+        self.button(bar, btext, lambda: self.run_project(idx), kind=bkind).pack(side="right")
         self.button(bar, "Zurück", lambda: self.show_main()).pack(side="right", padx=(0, 10))
 
     def run_project(self, idx):
         p = self.projects[idx]
+        url = version_url(p)
+        kind, value = self.remote.get(url, ("", ""))
         try:
-            open_terminal("Update: " + p["title"], p["command"])
+            open_terminal("Update: " + p["title"], p["command"],
+                          mark_url=url, mark_version=value if kind == "ok" else "")
             self.show_main("„%s“ läuft im Terminal-Fenster." % p["title"])
         except Exception as err:  # noqa
             self.show_main("Konnte nicht gestartet werden: %s" % err)
@@ -321,13 +577,14 @@ class UpdaterApp:
         self.clear()
         is_new = idx is None
         p = {"title": "", "command": ""} if is_new else self.projects[idx]
+        p_ver = p.get("version_url", "")
         self.subtitle.configure(text="Neues Projekt" if is_new else "Projekt bearbeiten")
         c = self.card(self.body)
         c.pack(fill="both", expand=True)
 
         def field(label, value, mono=False):
             tk.Label(c, text=label, font=(FONT, 12, "bold"), fg=COL["text"],
-                     bg=COL["card"]).pack(anchor="w", padx=16, pady=(14, 4))
+                     bg=COL["card"]).pack(anchor="w", padx=16, pady=(10, 3))
             e = tk.Entry(c, font=(MONO if mono else FONT, 12), bg=COL["card2"], fg=COL["text"],
                          insertbackground=COL["text"], relief="flat", highlightthickness=1,
                          highlightbackground=COL["line"], highlightcolor=COL["accent"])
@@ -338,9 +595,10 @@ class UpdaterApp:
         title_e = field("Titel (wird in der Liste angezeigt)", p["title"])
         cmd_e = field("Befehl (wird beim Aktualisieren im Terminal ausgeführt)", p["command"], mono=True)
         tk.Label(c, text="Beispiel:  curl -sSL https://raw.githubusercontent.com/NAME/REPO/main/install.sh | bash",
-                 font=(MONO, 9), fg=COL["muted"], bg=COL["card"]).pack(anchor="w", padx=16, pady=(6, 0))
+                 font=(MONO, 9), fg=COL["muted"], bg=COL["card"]).pack(anchor="w", padx=16, pady=(4, 0))
+        ver_e = field("Versionsprüfung (optional – leer = automatisch aus dem Befehl)", p_ver, mono=True)
         err = tk.Label(c, text="", font=(FONT, 11, "bold"), fg="#FCA5A5", bg=COL["card"])
-        err.pack(anchor="w", padx=16, pady=(8, 0))
+        err.pack(anchor="w", padx=16, pady=(6, 0))
         title_e.focus_set()
 
         def save():
@@ -349,10 +607,15 @@ class UpdaterApp:
                 err.configure(text="Bitte Titel und Befehl ausfüllen.")
                 return
             entry = {"title": t, "command": cmd}
+            if ver_e.get().strip():
+                entry["version_url"] = ver_e.get().strip()
             if is_new:
                 self.projects.append(entry)
             else:
                 self.projects[idx] = entry
+            url = version_url(entry)
+            if url and url not in self.remote:
+                self.check(url)
             self.save_and_show("„%s“ gespeichert." % t)
 
         bar = tk.Frame(self.body, bg=COL["bg"])
@@ -382,6 +645,9 @@ class UpdaterApp:
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--mark":
+        mark_installed(sys.argv[2], sys.argv[3])
+        return
     lock = open("/tmp/ewp_updater_%d.lock" % os.getuid(), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

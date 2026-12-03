@@ -2,6 +2,9 @@
 
 ## Setup (`install.sh`)
 
+### 1.5.0 – 03.12.2026
+- Hinterlegt nach jedem erfolgreichen Schritt die installierte Version für den Updater
+
 ### 1.4.0 – 02.12.2026
 - Menü per Maus/Touch bedienbar (dialog statt whiptail, whiptail bleibt als Ersatz)
 - Ausgabe der Schritte in einem Fenster mit OK-Knopf, Neustart-Fragen als Ja/Nein-Fenster
@@ -27,6 +30,14 @@
 ## Updater (`ewp_updater.py`)
 
 Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Updates nie überschrieben.
+
+**Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer oben in dessen `install.sh` erhöhen
+(`SETUP_VERSION` bzw. `INSTALLER_VERSION`), sonst meldet der Updater keine neue Version.
+
+### 1.2.0 – 03.12.2026
+- Versionsprüfung: zeigt installierte Version und Version auf GitHub, hebt neue Versionen gelb hervor
+- Knopf „Neu prüfen“, Anzeige aktualisiert sich nach einem Update von selbst
+- Optionales Feld „Versionsprüfung“ für eigene Projekte
 
 ### 1.1.0 – 02.12.2026
 - Terminal-Fenster endet mit antippbarem Knopf „Fenster schließen“ statt Enter

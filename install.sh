@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.4.0"
+SETUP_VERSION="1.5.0"
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -336,6 +336,15 @@ EOF
 # ============================================================
 # Root-Schritt ausführen (vom Menü per sudo aufgerufen)
 # ============================================================
+# Installierte Version für den Updater hinterlegen
+write_version_marker() {
+    local d="/var/lib/ewp-updater/versions"
+    mkdir -p "$d" 2>/dev/null || return 0
+    chmod 755 /var/lib/ewp-updater "$d" 2>/dev/null
+    echo "$1" > "${d}/${GITHUB_USER}_${REPO}" 2>/dev/null && chmod 644 "${d}/${GITHUB_USER}_${REPO}"
+    return 0
+}
+
 run_step_as_root() {
     local m="$1"
     if [ -z "${TITLES[$m]:-}" ]; then
@@ -348,6 +357,7 @@ run_step_as_root() {
     echo "============================================================"
     ( set -e; "do_${m}" )
     if [ $? -eq 0 ]; then
+        write_version_marker "$SETUP_VERSION"
         echo "    -> fertig."
         return 0
     fi
