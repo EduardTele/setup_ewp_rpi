@@ -2,6 +2,9 @@
 
 ## Setup (`install.sh`)
 
+### 1.6.0 – 03.12.2026
+- Versionsnummer kommt aus `version.xml`
+
 ### 1.5.0 – 03.12.2026
 - Hinterlegt nach jedem erfolgreichen Schritt die installierte Version für den Updater
 
@@ -31,8 +34,13 @@
 
 Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Updates nie überschrieben.
 
-**Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer oben in dessen `install.sh` erhöhen
-(`SETUP_VERSION` bzw. `INSTALLER_VERSION`), sonst meldet der Updater keine neue Version.
+**Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer in dessen `version.xml` erhöhen,
+sonst meldet der Updater keine neue Version.
+
+### 1.3.0 – 03.12.2026
+- Version wird aus `version.xml` im selben Repo gelesen
+- Updater blendet sich aus, solange das Terminal-Fenster läuft, und kommt danach zurück
+- Erneuter Klick auf das Symbol holt den laufenden Updater nach vorne
 
 ### 1.2.0 – 03.12.2026
 - Versionsprüfung: zeigt installierte Version und Version auf GitHub, hebt neue Versionen gelb hervor

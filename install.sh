@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.5.0"
+SETUP_VERSION="1.6.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -357,7 +357,9 @@ run_step_as_root() {
     echo "============================================================"
     ( set -e; "do_${m}" )
     if [ $? -eq 0 ]; then
-        write_version_marker "$SETUP_VERSION"
+        local v
+        v="$(cat "${SHARED_DIR}/repo_version" 2>/dev/null)"
+        write_version_marker "${v:-$SETUP_VERSION}"
         echo "    -> fertig."
         return 0
     fi
@@ -411,6 +413,12 @@ else
     fi
     chmod 644 "$SELF_FILE"
 fi
+
+# Maßgebliche Versionsnummer steht in version.xml im Repo
+REPO_VERSION="$(curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
+    | sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' | head -n 1)"
+[ -n "$REPO_VERSION" ] && SETUP_VERSION="$REPO_VERSION"
+echo "$SETUP_VERSION" > "${MENU_TMP}/repo_version"
 
 if [ "$EUID" -eq 0 ]; then
     SHOW_USER="${SUDO_USER:-$(getent passwd 1000 | cut -d: -f1)}"
