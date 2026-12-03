@@ -2,6 +2,16 @@
 
 ## Setup (`install.sh`)
 
+### 1.9.0 – 03.12.2026
+- Neuer Menüpunkt „Namensschutz“ (an/aus, mit Status): `<hostname>.local` nur über Ethernet,
+  nie über WLAN; Avahi benennt sich nie mehr dauerhaft in `…-2.local` um
+  - WLAN-Schnittstellen per `deny-interfaces` in avahi-daemon.conf ausgeschlossen (mit Sicherung),
+    später eingesteckte USB-WLAN-Sticks werden automatisch nachgetragen
+  - Namens-Wächter (systemd-Timer, jede Minute) startet Avahi bei falschem Namen neu, protokolliert per logger
+  - Hostname beim Einschalten optional änderbar, beim Ausschalten wird nur gefragt, ob er zurück soll
+  - gleich auf Buster (dhcpcd) und Bookworm/Trixie (NetworkManager), unabhängig vom Netzwerk-Fix
+- „Alles einrichten“ schaltet Netzwerk-Fix und Namensschutz zusammen ein
+
 ### 1.8.0 – 03.12.2026
 - Ethernet-Fix und EEE zu einem Schalter „Netzwerk-Fix“ (an/aus) zusammengefasst
 - „Alles einrichten“ schaltet den Netzwerk-Fix automatisch mit ein

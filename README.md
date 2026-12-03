@@ -13,3 +13,4 @@ Im Menü einzeln oder zusammen auswählbar:
 - Eigener Startbildschirm
 - Updater für eigene Projekte
 - Netzwerk-Optionen für den Betrieb direkt am PC
+- Fester Gerätename im Netzwerk (nur per Kabel)

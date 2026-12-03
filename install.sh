@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.8.0"   # Ersatzwert - maßgeblich ist version.xml
+SETUP_VERSION="1.9.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -33,7 +33,7 @@ warn() { echo "    WARNUNG: $*"; }
 . /etc/os-release
 CODENAME="${VERSION_CODENAME:-unknown}"
 
-MODULES=(vnc ssh_user backup bootscreen updater netfix_on)
+MODULES=(vnc ssh_user backup bootscreen updater netfix_on namefix_on)
 declare -A TITLES=(
     [vnc]="VNC-Server aktivieren"
     [ssh_user]="SSH aktivieren + Benutzer pi / Passwort pi"
@@ -42,12 +42,46 @@ declare -A TITLES=(
     [updater]="Updater installieren / aktualisieren"
     [netfix_on]="Netzwerk-Fix einschalten"
     [netfix_off]="Netzwerk-Fix ausschalten"
+    [namefix_on]="Namensschutz einschalten (.local nur per Kabel)"
+    [namefix_off]="Namensschutz ausschalten"
+    [hostname]="Hostnamen ändern"
 )
 
 # Ethernet-SSH-Offline-Fix (NetworkManager, Bookworm/Trixie)
 ETH_PROFILE="ewp-ethernet-linklocal"
 ETH_CONF="/etc/NetworkManager/conf.d/ewp-no-auto-default.conf"
 EEE_LINE="dtparam=eee=off"
+
+# Namensschutz: <hostname>.local nur über Ethernet, nie umbenennen (Avahi, alle Systeme)
+AVAHI_CONF="/etc/avahi/avahi-daemon.conf"
+NC_NAME="ewp-avahi-namecheck"
+NC_SCRIPT="/usr/local/bin/${NC_NAME}.sh"
+NC_SERVICE="/etc/systemd/system/${NC_NAME}.service"
+NC_TIMER="/etc/systemd/system/${NC_NAME}.timer"
+NC_STATE_DIR="/var/lib/ewp-setup"
+NC_ORIG_HOSTNAME="${NC_STATE_DIR}/original-hostname"
+
+# Aktive deny-interfaces-Liste aus dem Abschnitt [server] (leer = keine)
+avahi_deny_current() {
+    awk '/^[[:space:]]*\[/ { s = ($0 ~ /^[[:space:]]*\[server\]/) }
+         s && /^[[:space:]]*deny-interfaces[[:space:]]*=/ {
+             sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print; exit }' "$AVAHI_CONF" 2>/dev/null
+}
+
+# Alle WLAN-Schnittstellen (wlan0 immer, dazu z. B. wlan1 von USB-WLAN-Sticks)
+wifi_interfaces() {
+    local d n out="wlan0"
+    for d in /sys/class/net/*/wireless; do
+        [ -e "$d" ] || continue
+        n="${d%/wireless}"; n="${n##*/}"
+        case ",$out," in *",$n,"*) ;; *) out="${out},${n}" ;; esac
+    done
+    echo "$out"
+}
+
+valid_hostname() {
+    [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+}
 
 # Umgebung für die Root-Schritte
 init_root_env() {
@@ -433,7 +467,7 @@ do_eth_on() {
     # 4. NetworkManager neu starten (als letzter Schritt, zeitversetzt)
     schedule_nm_restart
     echo ""
-    echo "    Fix aktiv. Erreichbar per Kabel über: ssh pi@raspberrypi.local"
+    echo "    Fix aktiv. Erreichbar per Kabel über: ssh pi@$(hostname).local"
     echo "    Hinweis: Am Router bekommt der Pi per Kabel jetzt KEINE IP-Adresse (WLAN geht weiter)."
 }
 
@@ -516,6 +550,291 @@ do_netfix_off() {
 }
 
 # ============================================================
+# Namensschutz (Avahi): .local nur über Ethernet, Name bleibt fest
+# Gleich auf Buster (dhcpcd) und Bookworm/Trixie (NetworkManager).
+# ============================================================
+
+# Wächter-Skript schreiben. Es enthält auch das Ändern der avahi-daemon.conf
+# (--setup / --disable), damit diese Logik nur an einer Stelle steht.
+write_nc_script() {   # $1 = Zieldatei
+    cat > "$1" << 'NCEOF'
+#!/bin/bash
+# EWP Namens-Wächter für Avahi (eingerichtet vom Raspberry-Pi-Setup)
+#   ohne Argument : Prüfung, läuft jede Minute über ewp-avahi-namecheck.timer
+#                   - später eingesteckte WLAN-Sticks ebenfalls ausschließen
+#                   - Avahi neu starten, wenn es sich umbenannt hat (z. B. raspberrypi-2.local)
+#   --setup       : alle WLAN-Schnittstellen in avahi-daemon.conf ausschließen
+#   --disable     : Ausschluss wieder auskommentieren
+CONF=/etc/avahi/avahi-daemon.conf
+TAG=ewp-avahi-namecheck
+
+wifi_list() {
+    local d n out="wlan0"
+    for d in /sys/class/net/*/wireless; do
+        [ -e "$d" ] || continue
+        n="${d%/wireless}"; n="${n##*/}"
+        case ",$out," in *",$n,"*) ;; *) out="${out},${n}" ;; esac
+    done
+    echo "$out"
+}
+
+server_value() {   # Wert einer aktiven Zeile im Abschnitt [server]
+    awk -v k="$1" '/^[[:space:]]*\[/ { s = ($0 ~ /^[[:space:]]*\[server\]/) }
+        s && $0 ~ "^[[:space:]]*" k "[[:space:]]*=" {
+            sub(/^[^=]*=/, ""); gsub(/[[:space:]]/, ""); print; exit }' "$CONF" 2>/dev/null
+}
+
+merge() {   # Listen kommagetrennt vereinigen, Reihenfolge bleibt
+    local out="" x
+    for x in ${1//,/ } ${2//,/ }; do
+        case ",$out," in *",$x,"*) ;; *) out="${out:+$out,}$x" ;; esac
+    done
+    echo "$out"
+}
+
+# deny-interfaces im Abschnitt [server] setzen ($1 = Liste) oder auskommentieren ($1 leer).
+# Ersetzt eine vorhandene (auch auskommentierte) Zeile, entfernt Doppelte.
+# Ausgabe "geaendert", wenn die Datei verändert wurde.
+write_deny() {
+    local tmp
+    [ -f "$CONF" ] || { echo "$CONF fehlt" >&2; return 1; }
+    tmp="$(mktemp)"
+    awk -v val="$1" '
+        function emit() {
+            if (val != "") print "deny-interfaces=" val
+            else if (orig != "") print "#" orig
+            done = 1
+        }
+        /^[[:space:]]*\[/ {
+            if (insec && !done) emit()
+            insec = ($0 ~ /^[[:space:]]*\[server\][[:space:]]*$/)
+            if (insec) seen = 1
+            print; next
+        }
+        insec && /^[[:space:]]*#?[[:space:]]*deny-interfaces[[:space:]]*=/ {
+            if (done) next
+            if ($0 ~ /^[[:space:]]*#/) {
+                if (val != "") emit(); else print
+                next
+            }
+            orig = $0; emit(); next
+        }
+        { print }
+        END {
+            if (insec && !done) emit()
+            else if (!seen && val != "") { print ""; print "[server]"; print "deny-interfaces=" val }
+        }' "$CONF" > "$tmp"
+    if cmp -s "$tmp" "$CONF"; then rm -f "$tmp"; return 0; fi
+    [ -f "${CONF}.ewp-original" ] || cp -p "$CONF" "${CONF}.ewp-original"
+    cp -p "$CONF" "${CONF}.ewp-backup-$(date +%Y%m%d-%H%M%S)"
+    cat "$tmp" > "$CONF"; rm -f "$tmp"
+    echo "geaendert"
+}
+
+expected_name() {
+    local hn dom
+    hn="$(server_value host-name)"; [ -n "$hn" ] || hn="$(hostname)"
+    dom="$(server_value domain-name)"; [ -n "$dom" ] || dom="local"
+    echo "${hn%%.*}.${dom}"
+}
+
+case "${1:-}" in
+    --setup)   write_deny "$(merge "$(server_value deny-interfaces)" "$(wifi_list)")"; exit $? ;;
+    --disable) write_deny ""; exit $? ;;
+esac
+
+systemctl is-active --quiet avahi-daemon || exit 0
+
+cur="$(server_value deny-interfaces)"
+if [ -n "$cur" ]; then
+    new="$(merge "$cur" "$(wifi_list)")"
+    if [ "$new" != "$cur" ] && [ "$(write_deny "$new")" = "geaendert" ]; then
+        logger -t "$TAG" "Neue WLAN-Schnittstelle ausgeschlossen ($new) - avahi-daemon wird neu gestartet"
+        systemctl restart avahi-daemon
+        exit 0
+    fi
+fi
+
+want="$(expected_name)"
+got="$(busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null \
+       | sed -n 's/^s "\(.*\)"$/\1/p')"
+[ -n "$got" ] || exit 0
+if [ "${got,,}" != "${want,,}" ]; then
+    logger -t "$TAG" "Name war \"$got\" statt \"$want\" - avahi-daemon wird neu gestartet"
+    systemctl restart avahi-daemon
+fi
+exit 0
+NCEOF
+    chmod 755 "$1"
+}
+
+avahi_published_name() {
+    busctl call org.freedesktop.Avahi / org.freedesktop.Avahi.Server GetHostNameFqdn 2>/dev/null \
+        | sed -n 's/^s "\(.*\)"$/\1/p'
+}
+
+restart_avahi() {
+    systemctl restart avahi-daemon && echo "    avahi-daemon neu gestartet."
+    local i n=""
+    for i in 1 2 3 4 5 6; do
+        sleep 1
+        n="$(avahi_published_name)"
+        [ -n "$n" ] && break
+    done
+    [ -n "$n" ] && echo "    Veröffentlichter Name: $n"
+    return 0
+}
+
+# Hostname setzen (hostnamectl + 127.0.1.1 in /etc/hosts)
+set_hostname() {
+    local new="$1" old
+    old="$(hostname)"
+    if [ "$new" = "$old" ]; then
+        echo "    Hostname ist schon \"$new\"."
+        return 0
+    fi
+    valid_hostname "$new" || { echo "    Ungültiger Hostname: \"$new\""; return 1; }
+    mkdir -p "$NC_STATE_DIR"
+    if [ ! -f "$NC_ORIG_HOSTNAME" ]; then
+        echo "$old" > "$NC_ORIG_HOSTNAME"; chmod 644 "$NC_ORIG_HOSTNAME"
+    fi
+    # Zuerst /etc/hosts, damit sudo den neuen Namen sofort auflösen kann
+    cp -p /etc/hosts "/etc/hosts.ewp-backup-$(date +%Y%m%d-%H%M%S)"
+    if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts; then
+        sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t${new}/" /etc/hosts
+    else
+        printf '127.0.1.1\t%s\n' "$new" >> /etc/hosts
+    fi
+    if ! hostnamectl set-hostname "$new" 2>/dev/null; then
+        echo "$new" > /etc/hostname
+        hostname "$new"
+    fi
+    # cloud-init (neuere Images) würde den Namen sonst beim Start zurücksetzen
+    if [ -d /etc/cloud/cloud.cfg.d ]; then
+        printf 'preserve_hostname: true\n' > /etc/cloud/cloud.cfg.d/99-ewp-hostname.cfg
+    fi
+    [ "$new" = "$(cat "$NC_ORIG_HOSTNAME" 2>/dev/null)" ] && rm -f "$NC_ORIG_HOSTNAME"
+    echo "    Hostname geändert: ${old} -> ${new}"
+}
+
+wanted_hostname() {   # vom Menü übergebener Name (leer = nicht ändern)
+    [ -n "$SHARED_DIR" ] && cat "${SHARED_DIR}/new_hostname" 2>/dev/null
+    return 0
+}
+
+do_hostname() {
+    local new; new="$(wanted_hostname)"
+    [ -n "$new" ] || { echo "    Kein neuer Hostname angegeben."; return 1; }
+    info "Hostname wird geändert..."
+    set_hostname "$new"
+    systemctl is-active --quiet avahi-daemon && restart_avahi
+    echo "    Neue Terminal-Fenster zeigen den neuen Namen, überall nach einem Neustart."
+}
+
+do_namefix_on() {
+    info "Namensschutz wird eingerichtet (.local nur über Ethernet)..."
+    if [ ! -f "$AVAHI_CONF" ]; then
+        apt_install avahi-daemon
+        [ -f "$AVAHI_CONF" ] || { echo "    avahi-daemon ist nicht installiert."; return 1; }
+    fi
+
+    # 1. Hostname (nur, wenn im Menü ein anderer gewählt wurde)
+    local new; new="$(wanted_hostname)"
+    [ -n "$new" ] && set_hostname "$new"
+
+    # 2. Wächter-Skript schreiben und damit WLAN in avahi-daemon.conf ausschließen
+    write_nc_script "$NC_SCRIPT"
+    if [ "$("$NC_SCRIPT" --setup)" = "geaendert" ]; then
+        echo "    WLAN in Avahi ausgeschlossen: deny-interfaces=$(avahi_deny_current)"
+        echo "    (Sicherung: ${AVAHI_CONF}.ewp-backup-...)"
+    else
+        echo "    WLAN in Avahi schon ausgeschlossen: deny-interfaces=$(avahi_deny_current)"
+    fi
+
+    # 3. Namens-Wächter, jede Minute
+    cat > "$NC_SERVICE" << EOF
+[Unit]
+Description=EWP: .local-Namen von Avahi festhalten
+After=avahi-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=${NC_SCRIPT}
+EOF
+    cat > "$NC_TIMER" << EOF
+[Unit]
+Description=EWP: .local-Namen von Avahi jede Minute prüfen
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+    chmod 644 "$NC_SERVICE" "$NC_TIMER"
+    systemctl daemon-reload
+    systemctl enable "${NC_NAME}.timer" >/dev/null 2>&1
+    systemctl restart "${NC_NAME}.timer"
+    echo "    Namens-Wächter aktiv (prüft jede Minute)."
+
+    # 4. Avahi neu starten
+    restart_avahi
+    echo ""
+    echo "    Erreichbar per Kabel unter: $(hostname).local"
+    echo "    Hinweis: Über WLAN ist der Pi jetzt nur noch per IP erreichbar,"
+    echo "             nicht mehr per Name."
+}
+
+do_namefix_off() {
+    info "Namensschutz wird ausgeschaltet..."
+    local tmp; tmp="$(mktemp)"
+    write_nc_script "$tmp"
+    if [ -f "$AVAHI_CONF" ]; then
+        if [ "$("$tmp" --disable)" = "geaendert" ]; then
+            echo "    WLAN-Ausschluss in Avahi auskommentiert (Sicherung angelegt)."
+        else
+            echo "    ${AVAHI_CONF}: kein aktiver Ausschluss vorhanden."
+        fi
+    fi
+    rm -f "$tmp"
+    systemctl disable --now "${NC_NAME}.timer" >/dev/null 2>&1
+    systemctl stop "${NC_NAME}.service" >/dev/null 2>&1
+    rm -f "$NC_TIMER" "$NC_SERVICE" "$NC_SCRIPT"
+    systemctl daemon-reload
+    echo "    Namens-Wächter entfernt."
+    if [ -f "$AVAHI_CONF" ]; then restart_avahi; fi
+    echo ""
+    echo "    Der Pi ist wieder auch über WLAN per Name erreichbar."
+    echo "    (Bei Namensgleichheit im WLAN kann Avahi sich wieder umbenennen.)"
+}
+
+# Status für das Menü (Klartext, eine Angabe pro Zeile)
+namefix_status() {
+    local pub want deny timer last ts msg
+    want="$(hostname).local"
+    pub="$(avahi_published_name)"
+    if [ -z "$pub" ]; then pub="(Avahi antwortet nicht)"
+    elif [ "${pub,,}" = "${want,,}" ]; then pub="$pub  (richtig)"
+    else pub="$pub  (FALSCH, Soll: $want)"; fi
+    deny="$(avahi_deny_current)"
+    if systemctl is-active --quiet "${NC_NAME}.timer" 2>/dev/null; then timer="aktiv"; else timer="aus"; fi
+    last="$(journalctl -t "$NC_NAME" -n 1 -o short-iso -q --no-pager 2>/dev/null | tail -n 1)"
+    if [ -n "$last" ]; then
+        ts="${last%% *}"; ts="${ts%%+*}"; ts="${ts/T/ }"
+        msg="${last#*: }"; msg="${msg% - avahi-daemon*}"; msg="${msg% statt *}"
+        last="$ts  (${msg//\"/})"
+    else
+        last="noch keiner"
+    fi
+    echo "Veröffentlichter Name: $pub"
+    echo "Ausgeschlossen:        ${deny:-keine Schnittstelle}"
+    echo "Namens-Wächter:        $timer"
+    echo "Letzter Neustart:      $last"
+}
+
+# ============================================================
 # Root-Schritt ausführen (vom Menü per sudo aufgerufen)
 # ============================================================
 # Installierte Version für den Updater hinterlegen
@@ -558,6 +877,12 @@ if [ "$MODE" = "--do" ]; then
     init_root_env || exit 1
     run_step_as_root "$DO_STEP"
     exit $?
+fi
+
+# Status-Abfrage für das Menü (ohne Überschrift, braucht Root für das Journal)
+if [ "$MODE" = "--status" ]; then
+    [ "$DO_STEP" = "namefix" ] && namefix_status
+    exit 0
 fi
 
 # ============================================================
@@ -634,6 +959,7 @@ step() {
 
 all_steps() {
     local failed=0
+    rm -f "${MENU_TMP}/new_hostname"     # "Alles einrichten" behält den aktuellen Hostnamen
     for m in "${MODULES[@]}"; do
         step "$m" || failed=1
     done
@@ -668,6 +994,21 @@ netfix_state() {   # an | aus | teilweise
     if systemctl is-active --quiet NetworkManager 2>/dev/null; then e="$(eth_state)"; else e="$x"; fi
     if [ "$e" = "aktiv" ] && [ "$x" = "aktiv" ]; then echo an
     elif [ "$e" = "aus" ] && [ "$x" = "aus" ]; then echo aus
+    else echo teilweise; fi
+}
+
+namefix_state() {   # an | aus | teilweise
+    local d=0 t=0 cur w
+    cur="$(avahi_deny_current)"
+    if [ -n "$cur" ]; then
+        d=1
+        for w in $(wifi_interfaces | tr ',' ' '); do
+            case ",$cur," in *",$w,"*) ;; *) d=2 ;; esac
+        done
+    fi
+    [ -x "$NC_SCRIPT" ] && systemctl is-enabled --quiet "${NC_NAME}.timer" 2>/dev/null && t=1
+    if [ "$d" -eq 1 ] && [ "$t" -eq 1 ]; then echo an
+    elif [ "$d" -eq 0 ] && [ "$t" -eq 0 ]; then echo aus
     else echo teilweise; fi
 }
 
@@ -760,7 +1101,7 @@ run_box() {    # run_box "Überschrift" befehl...
 
 network_warning() {
     if [ -n "${SSH_CONNECTION:-}" ]; then
-        ui_yesno "Du bist gerade per SSH verbunden.\n\nNetworkManager wird gleich neu gestartet - die SSH-Verbindung\nkann dabei kurz abreißen. Verbinde dich danach einfach neu:\n    ssh pi@raspberrypi.local\n\nFortfahren?"
+        ui_yesno "Du bist gerade per SSH verbunden.\n\nNetworkManager wird gleich neu gestartet - die SSH-Verbindung\nkann dabei kurz abreißen. Verbinde dich danach einfach neu:\n    ssh pi@$(hostname).local\n\nFortfahren?"
     else
         ui_yesno "NetworkManager wird gleich neu gestartet.\nNetzwerkverbindungen sind dabei kurz unterbrochen.\n\nFortfahren?"
     fi
@@ -781,6 +1122,92 @@ netfix_toggle() {
     fi
 }
 
+NAMEFIX_HINT="Hinweis: Über WLAN ist der Pi danach nur noch per IP erreichbar,\nnicht mehr per Name."
+
+# Auswahlmenü: ui_choose "Text" tag eintrag ... -> gewählter tag, "" bei Abbruch
+ui_choose() {
+    local text="$1"; shift
+    local n=$(( $# / 2 )) h
+    h=$(( $(box_height "$text") + n + 1 ))
+    [ "$h" -gt 23 ] && h=23
+    case "$UI" in
+        dialog)   dialog --title "$TITLE" --no-collapse --ok-label "Auswählen" --cancel-label "Zurück" \
+                      --menu "$text" "$h" 78 "$n" "$@" 3>&1 1>&2 2>&3 < /dev/tty ;;
+        whiptail) whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Zurück" \
+                      --menu "$text" "$h" 78 "$n" "$@" 3>&1 1>&2 2>&3 < /dev/tty ;;
+        *)
+            { printf '%b\n\n' "$text"; while [ $# -gt 0 ]; do printf "  %s) %s\n" "$1" "$2"; shift 2; done; } > /dev/tty
+            local c; read -r -p "Auswahl: " c < /dev/tty || c=""
+            echo "$c" ;;
+    esac
+}
+
+# Hostnamen abfragen, Ergebnis in ${MENU_TMP}/new_hostname (leer = unverändert). 1 = Abbruch
+ask_hostname() {
+    local cur new text
+    cur="$(hostname)"
+    rm -f "${MENU_TMP}/new_hostname"
+    text="${1}\n\nErlaubt: Kleinbuchstaben, Ziffern und Bindestrich (z. B. pruefplatz-3).\nDer Pi ist danach unter <name>.local erreichbar."
+    while true; do
+        case "$UI" in
+            dialog)   new="$(dialog --title "$TITLE" --ok-label "OK" --cancel-label "Abbrechen" \
+                          --inputbox "$text" 13 78 "$cur" 3>&1 1>&2 2>&3 < /dev/tty)" || return 1 ;;
+            whiptail) new="$(whiptail --title "$TITLE" --ok-button "OK" --cancel-button "Abbrechen" \
+                          --inputbox "$text" 13 78 "$cur" 3>&1 1>&2 2>&3 < /dev/tty)" || return 1 ;;
+            *)        printf '%b\n' "$text" > /dev/tty
+                      read -r -p "Hostname [$cur]: " new < /dev/tty || return 1
+                      [ -n "$new" ] || new="$cur" ;;
+        esac
+        new="$(echo "$new" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+        [ -n "$new" ] || new="$cur"
+        if valid_hostname "$new"; then
+            [ "$new" != "$cur" ] && echo "$new" > "${MENU_TMP}/new_hostname"
+            return 0
+        fi
+        ui_msg "\"$new\" ist kein gültiger Hostname.\n\nErlaubt sind Kleinbuchstaben a-z, Ziffern und Bindestrich,\nhöchstens 63 Zeichen, nicht mit Bindestrich am Anfang oder Ende."
+    done
+}
+
+namefix_menu() {
+    local st status text c orig
+    while true; do
+        st="$(namefix_state)"
+        status="$("${AS_ROOT[@]}" bash "$SELF_FILE" --status namefix "$MENU_TMP" < /dev/null 2>/dev/null)"
+        status="${status//$'\n'/\\n}"
+        text="Namensschutz ist $(case "$st" in an) echo "AN" ;; aus) echo "AUS" ;; *) echo "nur TEILWEISE an" ;; esac).\n\n"
+        text+="Der Pi ist unter $(hostname).local nur über Ethernet erreichbar und\nbenennt sich nie selbst um (z. B. in $(hostname)-2.local).\n\n"
+        text+="${status}\n\n${NAMEFIX_HINT}"
+        if [ "$st" = "an" ]; then
+            c="$(ui_choose "$text" "1" "Ausschalten" "2" "Hostnamen ändern" "0" "Zurück")"
+        else
+            c="$(ui_choose "$text" "1" "Einschalten" "0" "Zurück")"
+        fi
+        case "$st:$c" in
+            an:1)
+                ui_yesno "Namensschutz ausschalten?\n\nDanach ist der Pi auch über WLAN wieder per Name erreichbar,\nkann sich bei Namensgleichheit aber wieder umbenennen." || continue
+                run_box "${TITLES[namefix_off]}" step namefix_off
+                orig="$(cat "$NC_ORIG_HOSTNAME" 2>/dev/null)"
+                if [ -n "$orig" ] && [ "$orig" != "$(hostname)" ] && \
+                   ui_yesno "Der Hostname wurde beim Einschalten von \"$orig\" auf \"$(hostname)\" geändert.\n\nWieder auf \"$orig\" zurücksetzen?"; then
+                    echo "$orig" > "${MENU_TMP}/new_hostname"
+                    run_box "${TITLES[hostname]}" step hostname
+                fi
+                rm -f "${MENU_TMP}/new_hostname" ;;
+            an:2)
+                ask_hostname "Neuer Hostname:" || continue
+                if [ -s "${MENU_TMP}/new_hostname" ]; then
+                    run_box "${TITLES[hostname]}" step hostname
+                fi
+                rm -f "${MENU_TMP}/new_hostname" ;;
+            *:1)
+                ask_hostname "Unter welchem Namen soll der Pi per Kabel erreichbar sein?\n(Ohne Änderung bleibt der aktuelle Name.)" || continue
+                run_box "${TITLES[namefix_on]}" step namefix_on
+                rm -f "${MENU_TMP}/new_hostname" ;;
+            *) return ;;
+        esac
+    done
+}
+
 do_reboot() {
     clear
     echo "Starte neu..."
@@ -798,7 +1225,7 @@ ask_reboot() {
 }
 
 run_all() {
-    ui_yesno "Alles einrichten und danach neu starten?\n\nDer Netzwerk-Fix wird dabei mit eingeschaltet:\nper Kabel am Router bekommt der Pi dann KEINE IP-Adresse\n(WLAN geht weiter). Ausschalten jederzeit über Punkt 7." || return 0
+    ui_yesno "Alles einrichten und danach neu starten?\n\nNetzwerk-Fix und Namensschutz werden dabei mit eingeschaltet:\n- per Kabel am Router bekommt der Pi dann KEINE IP-Adresse\n- $(hostname).local gilt nur noch über Kabel, über WLAN nur per IP\nAusschalten jederzeit über Punkt 7 und 8." || return 0
     network_warning || return 0
     if run_box "Alles einrichten" all_steps; then
         if [ "$UI" = "dialog" ]; then
@@ -827,7 +1254,8 @@ show_menu() {
         "5" "$(label bootscreen)"
         "6" "$(label updater)"
         "7" "Netzwerk-Fix (Pi direkt am PC)  [$(netfix_state)]"
-        "8" "Neustart"
+        "8" "Namensschutz (.local nur per Kabel)  [$(namefix_state)]"
+        "9" "Neustart"
         "0" "Beenden"
     )
     local def=()
@@ -835,10 +1263,10 @@ show_menu() {
     case "$UI" in
         dialog)
             dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "Beenden" "${def[@]}" \
-                --menu "$text" 21 74 9 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 22 74 10 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
         whiptail)
             whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Beenden" "${def[@]}" \
-                --menu "$text" 21 74 9 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 22 74 10 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
         *)
             {
                 echo ""
@@ -870,7 +1298,8 @@ while true; do
         5) run_box "${TITLES[bootscreen]}" step bootscreen ;;
         6) run_box "${TITLES[updater]}" step updater ;;
         7) netfix_toggle ;;
-        8) ask_reboot ;;
+        8) namefix_menu ;;
+        9) ask_reboot ;;
         0|"")
             if need_reboot && ui_yesno "Einige Änderungen werden erst nach einem Neustart aktiv.\n\nJetzt neu starten?"; then
                 do_reboot
