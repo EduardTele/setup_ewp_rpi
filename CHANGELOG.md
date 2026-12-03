@@ -2,6 +2,11 @@
 
 ## Setup (`install.sh`)
 
+### 1.7.0 – 03.12.2026
+- Neuer Menüpunkt „Ethernet-SSH-Offline-Fix“ (Aktivieren, Deaktivieren, Status)
+- Neuer Menüpunkt „EEE abschalten“ (dtparam=eee=off)
+- „Alles einrichten“: beide als Zusatzoptionen wählbar
+
 ### 1.6.0 – 03.12.2026
 - Versionsnummer kommt aus `version.xml`
 
