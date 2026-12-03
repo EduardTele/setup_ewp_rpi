@@ -34,7 +34,7 @@ import urllib.error
 import urllib.request
 import tkinter as tk
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -505,9 +505,7 @@ class UpdaterApp:
                      bg=COL["card"], anchor="w").pack(anchor="w")
             status_lbl = tk.Label(txt, text="", font=(FONT, 11, "bold"), fg=COL["muted"],
                                   bg=COL["card"], anchor="w")
-            status_lbl.pack(anchor="w", pady=(2, 0))
-            tk.Label(txt, text=self.short(p["command"], 60), font=(MONO, 8), fg=COL["muted"],
-                     bg=COL["card"], anchor="w").pack(anchor="w", pady=(1, 0))
+            status_lbl.pack(anchor="w", pady=(2, 2))
             self.cards.append((c, status_lbl, btn))
 
         bar = tk.Frame(self.body, bg=COL["bg"])

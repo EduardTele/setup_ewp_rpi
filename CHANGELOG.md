@@ -2,6 +2,12 @@
 
 ## Setup (`install.sh`)
 
+### 1.9.1 – 03.12.2026
+- „Alles einrichten“ ist eine Schnelleinrichtung: keine Rückfragen mehr, Netzwerk-Fix und
+  Namensschutz werden direkt mit eingeschaltet, danach Neustart
+- Dabei kein separater NetworkManager-Neustart mehr (SSH reißt nicht mitten im Durchlauf ab)
+- Updater 1.3.1: Übersicht zeigt nur Titel und Version, den Befehl nur noch in den Einstellungen
+
 ### 1.9.0 – 03.12.2026
 - Neuer Menüpunkt „Namensschutz“ (an/aus, mit Status): `<hostname>.local` nur über Ethernet,
   nie über WLAN; Avahi benennt sich nie mehr dauerhaft in `…-2.local` um

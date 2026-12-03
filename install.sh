@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.9.0"   # Ersatzwert - maßgeblich ist version.xml
+SETUP_VERSION="1.9.1"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -390,6 +390,12 @@ eth_profile_uuids() {
 # NetworkManager zeitversetzt und unabhängig von dieser Sitzung neu starten,
 # damit das Skript nicht mittendrin abbricht, falls SSH kurz abreißt
 schedule_nm_restart() {
+    # Bei "Alles einrichten" folgt ohnehin ein Neustart - dann nicht extra neu starten,
+    # damit eine SSH-Sitzung nicht mitten im Durchlauf abreißt
+    if [ -n "$SHARED_DIR" ] && [ -f "${SHARED_DIR}/reboot_follows" ]; then
+        echo "    Wird beim anschließenden Neustart aktiv."
+        return 0
+    fi
     echo "    NetworkManager wird in 5 Sekunden neu gestartet."
     echo "    (Läuft unabhängig weiter, auch wenn die SSH-Verbindung kurz abreißt.)"
     if command -v systemd-run >/dev/null 2>&1 && \
@@ -960,6 +966,7 @@ step() {
 all_steps() {
     local failed=0
     rm -f "${MENU_TMP}/new_hostname"     # "Alles einrichten" behält den aktuellen Hostnamen
+    touch "${MENU_TMP}/reboot_follows"
     for m in "${MODULES[@]}"; do
         step "$m" || failed=1
     done
@@ -968,6 +975,7 @@ all_steps() {
     for m in "${MODULES[@]}"; do
         printf "  %-46s %s\n" "${TITLES[$m]}" "$(get_status "$m")"
     done
+    rm -f "${MENU_TMP}/reboot_follows"
     return $failed
 }
 
@@ -1225,13 +1233,12 @@ ask_reboot() {
 }
 
 run_all() {
-    ui_yesno "Alles einrichten und danach neu starten?\n\nNetzwerk-Fix und Namensschutz werden dabei mit eingeschaltet:\n- per Kabel am Router bekommt der Pi dann KEINE IP-Adresse\n- $(hostname).local gilt nur noch über Kabel, über WLAN nur per IP\nAusschalten jederzeit über Punkt 7 und 8." || return 0
-    network_warning || return 0
+    # Schnelleinrichtung: ohne Rückfragen, Netzwerk-Fix und Namensschutz werden mit eingeschaltet
     if run_box "Alles einrichten" all_steps; then
         if [ "$UI" = "dialog" ]; then
             # Neustart nach 10 s, mit Knopf zum Abbrechen
             if dialog --title "$TITLE" --ok-label "Jetzt neu starten" --cancel-label "Nicht neu starten" \
-                    --pause "Alles eingerichtet.\n\nDer Pi startet in 10 Sekunden neu." 12 60 10 < /dev/tty > /dev/tty 2>&1; then
+                    --pause "Alles eingerichtet.\n\nNetzwerk-Fix und Namensschutz sind eingeschaltet\n(Ausschalten über Punkt 7 und 8).\n\nDer Pi startet in 10 Sekunden neu." 15 64 10 < /dev/tty > /dev/tty 2>&1; then
                 do_reboot
             fi
         else
@@ -1247,7 +1254,7 @@ run_all() {
 show_menu() {
     local text="System: ${PRETTY_NAME}\nBenutzer: ${SHOW_USER}\n\nWas soll eingerichtet werden?"
     local items=(
-        "1" "Alles einrichten (danach Neustart)"
+        "1" "Alles einrichten (Schnelleinrichtung, danach Neustart)"
         "2" "$(label vnc)"
         "3" "$(label ssh_user)"
         "4" "$(label backup)"
