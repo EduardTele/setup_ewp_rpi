@@ -76,22 +76,18 @@ RAW_RE = re.compile(r"https://raw\.githubusercontent\.com/([^/\s\"'?]+)/([^/\s\"
 XML_RE = re.compile(r"<version>\s*([^<\s]+)\s*</version>", re.I)
 VERSION_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*VERSION[ \t]*=[ \t]*[\"']?([0-9][0-9A-Za-z.+-]*)", re.M)
 
-# Befehl für install.sh aus einem GitHub-Repo. Ist ein Schlüssel vorhanden, steht er
-# beim Ausführen in $EWP_GITHUB_TOKEN und wird nur dann als Header mitgeschickt.
+# Befehl für Repos, die über "Repos von GitHub hinzufügen" eingetragen werden. Der Schlüssel
+# steht beim Ausführen in $EWP_GITHUB_TOKEN und wird nur dann als Header mitgeschickt.
 INSTALL_CMD = ("curl -sSL ${EWP_GITHUB_TOKEN:+-H \"Authorization: token $EWP_GITHUB_TOKEN\"} "
                "\"https://raw.githubusercontent.com/%s/%s/%s/install.sh?$(date +%%s)\" | bash")
 
+# Die Standardprojekte sind öffentlich und bleiben beim gewohnten Befehl
 DEFAULT_PROJECTS = [
-    {"title": "Display-Treiber", "command": INSTALL_CMD % ("EduardTele", "display_hat_rpi", "main")},
-    {"title": "Setup", "command": INSTALL_CMD % ("EduardTele", "setup_ewp_rpi", "main")},
+    {"title": "Display-Treiber",
+     "command": "curl -sSL \"https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh?$(date +%s)\" | bash"},
+    {"title": "Setup",
+     "command": "curl -sSL \"https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh?$(date +%s)\" | bash"},
 ]
-# Frühere Standardbefehle (ohne Schlüssel) werden beim Laden auf die neuen umgestellt
-OLD_DEFAULT_COMMANDS = {
-    "curl -sSL \"https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh?$(date +%s)\" | bash":
-        DEFAULT_PROJECTS[0]["command"],
-    "curl -sSL \"https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh?$(date +%s)\" | bash":
-        DEFAULT_PROJECTS[1]["command"],
-}
 
 COL = {
     "bg": "#0F1E36", "card": "#162B4D", "card2": "#1D3760", "line": "#2A4A7A",
@@ -113,21 +109,13 @@ def load_projects():
     try:
         with open(CONFIG_FILE) as f:
             data = json.load(f)
-        projects, migrated = [], False
+        projects = []
         for p in data.get("projects", []):
             if p.get("title") and p.get("command"):
-                cmd = str(p["command"])
-                if cmd in OLD_DEFAULT_COMMANDS:
-                    cmd, migrated = OLD_DEFAULT_COMMANDS[cmd], True
-                entry = {"title": str(p["title"]), "command": cmd}
+                entry = {"title": str(p["title"]), "command": str(p["command"])}
                 if p.get("version_url"):
                     entry["version_url"] = str(p["version_url"])
                 projects.append(entry)
-        if migrated:
-            try:
-                save_projects(projects)
-            except OSError:
-                pass
         return projects, ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         # Defekte Datei nicht stillschweigend überschreiben, sondern sichern

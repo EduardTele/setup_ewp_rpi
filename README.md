@@ -19,8 +19,12 @@ Im Menü einzeln oder zusammen auswählbar:
 ## Private Repos mit GitUSB
 
 Der Updater kann private GitHub-Repos prüfen und installieren. Dafür braucht er einen
-GitHub-Zugangsschlüssel (Token). Der Schlüssel liegt **mit PIN verschlüsselt** auf einem
-USB-Stick („GitUSB“) und wird am Pi einmal eingelesen. Er steht nie in einem Repo.
+GitHub-Zugangsschlüssel (Token). Ein Schlüssel für alle Pis: Er liegt **mit PIN verschlüsselt**
+auf einem USB-Stick („GitUSB“), der Stick wird an jedem Pi einmal eingesteckt und eingelesen.
+Der Schlüssel steht nie in einem Repo.
+
+`setup_ewp_rpi` und `display_hat_rpi` bleiben öffentlich und werden wie gewohnt mit
+`curl -sSL https://raw.githubusercontent.com/EduardTele/<repo>/main/install.sh | bash` gestartet.
 
 ### 1. Token auf GitHub erstellen
 
@@ -29,8 +33,7 @@ USB-Stick („GitUSB“) und wird am Pi einmal eingelesen. Er steht nie in einem
    **Generate new token**.
 2. **Token name**: z. B. `ewp-pi`. **Expiration**: ein Ablaufdatum wählen (z. B. 1 Jahr).
 3. **Repository access**: „All repositories“ oder „Only select repositories“
-   (dann alle Repos auswählen, die der Pi bekommen soll, auch `setup_ewp_rpi` und
-   `display_hat_rpi`, falls diese einmal privat werden).
+   (dann alle privaten Repos auswählen, die die Pis bekommen sollen).
 4. **Permissions** → **Repository permissions** → **Contents: Read-only**
    (**Metadata: Read-only** wird automatisch gesetzt). Sonst nichts.
 5. **Generate token** und den Token (beginnt mit `github_pat_`) kopieren. Er wird nur einmal angezeigt.
@@ -67,8 +70,8 @@ Zugriff hat. Ein Druck auf **+** legt das Projekt an (Titel, Befehl, Versionspr�
 mit „✓ hinzugefügt“ markiert, Repos ohne `install.sh` sind ausgegraut. Titel usw. lassen sich wie
 bisher über „Bearbeiten“ ändern.
 
-Damit ein privates Repo mit dem Updater funktioniert, muss seine `install.sh` alle Dateien aus dem
-Repo mit dem Schlüssel laden. Vorlage (wie in diesem Repo):
+Lädt die `install.sh` eines privaten Repos selbst weitere Dateien aus dem Repo, muss sie dabei
+den Schlüssel mitschicken (der Updater stellt ihn als `EWP_GITHUB_TOKEN` bereit). Vorlage:
 
 ```bash
 gh_curl() {
@@ -81,15 +84,7 @@ gh_curl() {
 gh_curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/main/datei" -o datei
 ```
 
-Im Terminal startet man ein privates Repo so (Schlüssel vorher per GitUSB eingelesen):
-
-```bash
-curl -sSL -H "Authorization: token $(cat ~/.config/ewp-updater/github.key)" https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
-```
-
-Schritte, die per `sudo` laufen, sehen `EWP_GITHUB_TOKEN` nicht (sudo verwirft die Umgebung);
-`setup_ewp_rpi` und `display_hat_rpi` reichen ihn dafür über eine Datei (Rechte 600) im
-temporären Ordner weiter.
+Schritte, die per `sudo` laufen, sehen `EWP_GITHUB_TOKEN` nicht (sudo verwirft die Umgebung).
 
 ### Was tun, wenn Stick oder Pi verloren gehen?
 

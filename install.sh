@@ -25,26 +25,6 @@ DO_STEP="${2:-}"
 SHARED_DIR="${3:-}"
 
 APP_DIR="/opt/ewp"
-
-# GitHub-Zugangsschlüssel für private Repos. Der Updater übergibt ihn als EWP_GITHUB_TOKEN.
-# Sonst: gespeicherter Schlüssel des Benutzers, bei den Root-Schritten (sudo verwirft die
-# Umgebung) die Datei im gemeinsamen Ordner. Ohne Schlüssel läuft alles wie bisher.
-if [ -z "${EWP_GITHUB_TOKEN:-}" ] && [ -r "${HOME:-/nonexistent}/.config/ewp-updater/github.key" ]; then
-    EWP_GITHUB_TOKEN="$(head -n 1 "${HOME}/.config/ewp-updater/github.key" | tr -cd 'A-Za-z0-9_')"
-fi
-if [ -z "${EWP_GITHUB_TOKEN:-}" ] && [ -n "$SHARED_DIR" ] && [ -r "${SHARED_DIR}/.gh_token" ]; then
-    EWP_GITHUB_TOKEN="$(head -n 1 "${SHARED_DIR}/.gh_token" | tr -cd 'A-Za-z0-9_')"
-fi
-
-# curl für Dateien aus diesem Repo: Schlüssel (falls vorhanden) als Header über stdin,
-# damit er nicht in der Prozessliste steht
-gh_curl() {
-    if [ -n "${EWP_GITHUB_TOKEN:-}" ]; then
-        printf 'header = "Authorization: token %s"\n' "$EWP_GITHUB_TOKEN" | curl -K - "$@"
-    else
-        curl "$@"
-    fi
-}
 THEME_DIR="/usr/share/plymouth/themes/ewp"
 
 info() { echo ">>> $*"; }
@@ -167,7 +147,7 @@ apt_install() {
 }
 
 fetch() {
-    gh_curl -fsSL "${RAW}/$1?nocache=$(date +%s%N)" -o "${TMP_DIR}/$1" || { echo "FEHLER: Download von $1 fehlgeschlagen."; return 1; }
+    curl -fsSL "${RAW}/$1?nocache=$(date +%s%N)" -o "${TMP_DIR}/$1" || { echo "FEHLER: Download von $1 fehlgeschlagen."; return 1; }
 }
 
 # ============================================================
@@ -1009,15 +989,11 @@ fi
 MENU_TMP="$(mktemp -d /tmp/rpi-setup.XXXXXX)"
 chmod 755 "$MENU_TMP"
 trap 'rm -rf "$MENU_TMP"' EXIT
-# Schlüssel für die Root-Schritte bereitlegen (nur für den Besitzer lesbar)
-if [ -n "${EWP_GITHUB_TOKEN:-}" ]; then
-    ( umask 077; printf '%s\n' "$EWP_GITHUB_TOKEN" > "${MENU_TMP}/.gh_token" )
-fi
 if [ -f "$0" ] && head -n 3 "$0" 2>/dev/null | grep -q "Raspberry Pi Einrichtung"; then
     SELF_FILE="$(readlink -f "$0")"
 else
     SELF_FILE="${MENU_TMP}/install.sh"
-    if ! gh_curl -fsSL "${SELF_URL}?nocache=$(date +%s%N)" -o "$SELF_FILE"; then
+    if ! curl -fsSL "${SELF_URL}?nocache=$(date +%s%N)" -o "$SELF_FILE"; then
         echo "FEHLER: Keine Verbindung zu GitHub. Ist der Pi online?"
         exit 1
     fi
@@ -1025,7 +1001,7 @@ else
 fi
 
 # Maßgebliche Versionsnummer steht in version.xml im Repo
-REPO_VERSION="$(gh_curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
+REPO_VERSION="$(curl -fsSL "${RAW}/version.xml?nocache=$(date +%s%N)" 2>/dev/null \
     | sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' | head -n 1)"
 [ -n "$REPO_VERSION" ] && SETUP_VERSION="$REPO_VERSION"
 echo "$SETUP_VERSION" > "${MENU_TMP}/repo_version"

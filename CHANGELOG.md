@@ -3,9 +3,6 @@
 ## Setup (`install.sh`)
 
 ### 1.11.0 – 10.12.2026
-- Private Repos: alle Downloads aus dem Repo senden den GitHub-Schlüssel mit, wenn
-  `EWP_GITHUB_TOKEN` gesetzt ist (vom Updater) oder `~/.config/ewp-updater/github.key` existiert;
-  die Root-Schritte bekommen ihn über eine Datei (600) im temporären Ordner
 - Updater-Installation installiert zusätzlich `openssl` (für den GitUSB-Schlüssel)
 - Updater 1.4.0 mit GitUSB
 
@@ -85,7 +82,7 @@ sonst meldet der Updater keine neue Version.
 - Versionsprüfung privater Repos mit Schlüssel; der Schlüssel geht nur an
   raw.githubusercontent.com und api.github.com und nie bei Weiterleitungen mit
 - Das Terminal bekommt den Schlüssel als `EWP_GITHUB_TOKEN` (nicht im Befehlstext)
-- Standardprojekte nutzen den Schlüssel, falls vorhanden (alte Einträge werden automatisch umgestellt)
+- Standardprojekte (Setup, Display-Treiber) bleiben unverändert beim gewohnten `curl … | bash`
 - Neue Anzeige „Kein Zugriff“, wenn ein Repo privat ist und kein passender Schlüssel da ist
 
 ### 1.3.0 – 03.12.2026
