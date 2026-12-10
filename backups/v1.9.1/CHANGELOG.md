@@ -1,0 +1,108 @@
+# Changelog
+
+## Setup (`install.sh`)
+
+### 1.9.1 – 03.12.2026
+- „Alles einrichten“ ist eine Schnelleinrichtung: keine Rückfragen mehr, Netzwerk-Fix und
+  Namensschutz werden direkt mit eingeschaltet, danach Neustart
+- Dabei kein separater NetworkManager-Neustart mehr (SSH reißt nicht mitten im Durchlauf ab)
+- Updater 1.3.1: Übersicht zeigt nur Titel und Version, den Befehl nur noch in den Einstellungen
+
+### 1.9.0 – 03.12.2026
+- Neuer Menüpunkt „Namensschutz“ (an/aus, mit Status): `<hostname>.local` nur über Ethernet,
+  nie über WLAN; Avahi benennt sich nie mehr dauerhaft in `…-2.local` um
+  - WLAN-Schnittstellen per `deny-interfaces` in avahi-daemon.conf ausgeschlossen (mit Sicherung),
+    später eingesteckte USB-WLAN-Sticks werden automatisch nachgetragen
+  - Namens-Wächter (systemd-Timer, jede Minute) startet Avahi bei falschem Namen neu, protokolliert per logger
+  - Hostname beim Einschalten optional änderbar, beim Ausschalten wird nur gefragt, ob er zurück soll
+  - gleich auf Buster (dhcpcd) und Bookworm/Trixie (NetworkManager), unabhängig vom Netzwerk-Fix
+- „Alles einrichten“ schaltet Netzwerk-Fix und Namensschutz zusammen ein
+
+### 1.8.0 – 03.12.2026
+- Ethernet-Fix und EEE zu einem Schalter „Netzwerk-Fix“ (an/aus) zusammengefasst
+- „Alles einrichten“ schaltet den Netzwerk-Fix automatisch mit ein
+- Frage-Fenster passen ihre Größe dem Text an
+
+### 1.7.0 – 03.12.2026
+- Neuer Menüpunkt „Ethernet-SSH-Offline-Fix“ (Aktivieren, Deaktivieren, Status)
+- Neuer Menüpunkt „EEE abschalten“ (dtparam=eee=off)
+- „Alles einrichten“: beide als Zusatzoptionen wählbar
+
+### 1.6.0 – 03.12.2026
+- Versionsnummer kommt aus `version.xml`
+
+### 1.5.0 – 03.12.2026
+- Hinterlegt nach jedem erfolgreichen Schritt die installierte Version für den Updater
+
+### 1.4.0 – 02.12.2026
+- Menü per Maus/Touch bedienbar (dialog statt whiptail, whiptail bleibt als Ersatz)
+- Ausgabe der Schritte in einem Fenster mit OK-Knopf, Neustart-Fragen als Ja/Nein-Fenster
+- „Alles einrichten“: Neustart nach 10 s mit Knopf „Nicht neu starten“
+
+### 1.3.1 – 02.12.2026
+- Nachgeladene Dateien kommen immer frisch von GitHub (kein veralteter Zwischenspeicher)
+
+### 1.3.0 – 02.12.2026
+- Neuer Menüpunkt: Updater installieren / aktualisieren (auch in „Alles einrichten“)
+
+### 1.2.0 – 02.12.2026
+- Menü läuft ohne sudo, nur die Installationsschritte bekommen Root-Rechte – Tasten funktionieren jetzt auch auf Bookworm/Trixie
+- Paketlisten werden pro Durchlauf nur einmal aktualisiert, auch über mehrere Schritte
+
+### 1.1.0 – 02.12.2026
+- Start ohne `sudo` (`curl … | bash`)
+- Versionsnummer im Menütitel
+
+### 1.0.0
+- Menü zur Auswahl einzelner Schritte
+
+## Updater (`ewp_updater.py`)
+
+Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Updates nie überschrieben.
+
+**Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer in dessen `version.xml` erhöhen,
+sonst meldet der Updater keine neue Version.
+
+### 1.3.0 – 03.12.2026
+- Version wird aus `version.xml` im selben Repo gelesen
+- Updater blendet sich aus, solange das Terminal-Fenster läuft, und kommt danach zurück
+- Erneuter Klick auf das Symbol holt den laufenden Updater nach vorne
+
+### 1.2.0 – 03.12.2026
+- Versionsprüfung: zeigt installierte Version und Version auf GitHub, hebt neue Versionen gelb hervor
+- Knopf „Neu prüfen“, Anzeige aktualisiert sich nach einem Update von selbst
+- Optionales Feld „Versionsprüfung“ für eigene Projekte
+
+### 1.1.0 – 02.12.2026
+- Terminal-Fenster endet mit antippbarem Knopf „Fenster schließen“ statt Enter
+- Größeres Terminal-Fenster für die Installer-Menüs
+
+### 1.0.1 – 02.12.2026
+- Standardprojekte laden immer die neueste Version (Zeitstempel gegen GitHub-Zwischenspeicher)
+
+### 1.0.0 – 02.12.2026
+- Erste Version: Projektliste mit Aktualisieren-Knopf, Ausführung im Terminal-Fenster
+- Einstellungen: Projekte hinzufügen, bearbeiten, löschen, sortieren
+
+## Backup-Tool (`usb_backup.py`)
+
+Die Versionsnummer steht in `usb_backup.py` (`APP_VERSION`) und wird im Programmfenster neben dem Titel angezeigt.
+Schema: **Hauptversion.Funktion.Fehlerbehebung** – z. B. 2.1.0 für eine neue Funktion, 2.0.1 für einen Fehlerfix.
+
+### 2.0.1 – 02.12.2026
+- Beschriftung unter dem Fortschrittsbalken wird nicht mehr am rechten Rand abgeschnitten
+
+### 2.0.0 – 02.12.2026
+- Ein gemeinsamer Fortschrittsbalken für das ganze Backup, unterteilt in **Vorbereiten**, **Daten kopieren** und **Verkleinern & Prüfen**
+- Gesamte Restzeit statt Restzeit je Abschnitt
+- Fortschritt auch beim Anlegen der Image-Datei (exFAT/FAT) und beim Prüfen des Images
+- Versionsnummer im Fenster, im Protokoll und in der Installer-Ausgabe
+
+### 1.1.0
+- Grafische Oberfläche statt Terminal
+- Abfrage bei vorhandenem Backup: überschreiben oder als `pi_backup(2).img` speichern
+- Sicheres Überschreiben: altes Backup bleibt bis zum Erfolg erhalten
+- Platz- und FAT32-Prüfung, Abbrechen-Knopf, Protokoll, sicheres Auswerfen
+
+### 1.0.0
+- Terminal-Skript `USB_Backup.sh` mit Fortschrittsanzeige in whiptail

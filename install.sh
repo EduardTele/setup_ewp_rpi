@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.9.1"   # Ersatzwert - maßgeblich ist version.xml
+SETUP_VERSION="1.10.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -33,13 +33,14 @@ warn() { echo "    WARNUNG: $*"; }
 . /etc/os-release
 CODENAME="${VERSION_CODENAME:-unknown}"
 
-MODULES=(vnc ssh_user backup bootscreen updater netfix_on namefix_on)
+MODULES=(vnc ssh_user backup bootscreen updater reconnect netfix_on namefix_on)
 declare -A TITLES=(
     [vnc]="VNC-Server aktivieren"
     [ssh_user]="SSH aktivieren + Benutzer pi / Passwort pi"
     [backup]="Backup-Tool installieren / aktualisieren"
     [bootscreen]="Bootscreen einrichten"
     [updater]="Updater installieren / aktualisieren"
+    [reconnect]="USB/ETH Reconnect installieren / aktualisieren"
     [netfix_on]="Netzwerk-Fix einschalten"
     [netfix_off]="Netzwerk-Fix ausschalten"
     [namefix_on]="Namensschutz einschalten (.local nur per Kabel)"
@@ -306,6 +307,77 @@ do_updater() {
         echo "    Eigene Projektliste gefunden - bleibt unverändert."
     fi
     echo "    Updater Version ${UPD_VER:-?} installiert, Symbol: ${LAUNCHER}"
+}
+
+do_reconnect() {
+    info "USB/ETH Reconnect wird installiert..."
+    apt_install python3-tk usbutils ethtool
+    fetch usb_eth_reconnect.py && fetch usb_eth_reconnect.sh && fetch reconnect-icon.png || return 1
+    sed -i 's/\r$//' "${TMP_DIR}/usb_eth_reconnect.py" "${TMP_DIR}/usb_eth_reconnect.sh"
+
+    mkdir -p "$APP_DIR"
+    cp "${TMP_DIR}/usb_eth_reconnect.py" "${APP_DIR}/usb_eth_reconnect.py"
+    cp "${TMP_DIR}/usb_eth_reconnect.sh" "${APP_DIR}/usb_eth_reconnect.sh"
+    cp "${TMP_DIR}/reconnect-icon.png"   "${APP_DIR}/reconnect-icon.png"
+    chown root:root "${APP_DIR}/usb_eth_reconnect.py" "${APP_DIR}/usb_eth_reconnect.sh"
+    chmod 755 "${APP_DIR}/usb_eth_reconnect.py" "${APP_DIR}/usb_eth_reconnect.sh"
+    chmod 644 "${APP_DIR}/reconnect-icon.png"
+
+    # Das Reset-Skript ohne Passwort starten dürfen (nur genau dieses Skript)
+    local sudoers="/etc/sudoers.d/020_ewp-usb-eth-reconnect" tmp u
+    tmp="$(mktemp)"
+    for u in "$TARGET_USER" pi; do
+        id "$u" >/dev/null 2>&1 && echo "${u} ALL=(root) NOPASSWD: ${APP_DIR}/usb_eth_reconnect.sh"
+    done | sort -u > "$tmp"
+    if visudo -cf "$tmp" >/dev/null 2>&1; then
+        install -m 440 -o root -g root "$tmp" "$sudoers"
+        echo "    sudo-Freigabe für das Reset-Skript eingetragen."
+    else
+        warn "sudo-Freigabe konnte nicht geprüft werden - nicht eingetragen."
+    fi
+    rm -f "$tmp"
+
+    DESKTOP_DIR="$(as_user xdg-user-dir DESKTOP 2>/dev/null || true)"
+    if [ -z "$DESKTOP_DIR" ] || [ "$DESKTOP_DIR" = "$TARGET_HOME" ]; then
+        DESKTOP_DIR="${TARGET_HOME}/Desktop"
+    fi
+    as_user mkdir -p "$DESKTOP_DIR"
+
+    LAUNCHER="${DESKTOP_DIR}/USB-ETH-Reconnect.desktop"
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=USB/ETH Reconnect"
+        echo "Comment=Ethernet und USB ohne Neustart neu verbinden"
+        echo "Icon=${APP_DIR}/reconnect-icon.png"
+        echo "Exec=python3 ${APP_DIR}/usb_eth_reconnect.py"
+        echo "Terminal=false"
+        echo "Categories=System;"
+    } > "$LAUNCHER"
+    chown "${TARGET_USER}:" "$LAUNCHER"
+    chmod 755 "$LAUNCHER"
+    cp "$LAUNCHER" /usr/share/applications/ewp-usb-eth-reconnect.desktop
+    chmod 644 /usr/share/applications/ewp-usb-eth-reconnect.desktop
+
+    # Doppelklick ohne Rückfrage "Ausführen?"
+    LIBFM_CONF="${TARGET_HOME}/.config/libfm/libfm.conf"
+    as_user mkdir -p "$(dirname "$LIBFM_CONF")"
+    if [ -f "$LIBFM_CONF" ]; then
+        if grep -q "^quick_exec=" "$LIBFM_CONF"; then
+            sed -i 's/^quick_exec=.*/quick_exec=1/' "$LIBFM_CONF"
+        elif grep -q "^\[config\]" "$LIBFM_CONF"; then
+            sed -i '/^\[config\]/a quick_exec=1' "$LIBFM_CONF"
+        else
+            printf '\n[config]\nquick_exec=1\n' >> "$LIBFM_CONF"
+        fi
+    else
+        printf '[config]\nquick_exec=1\n' > "$LIBFM_CONF"
+    fi
+    chown "${TARGET_USER}:" "$LIBFM_CONF"
+
+    RC_VER="$(sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "${APP_DIR}/usb_eth_reconnect.py")"
+    echo "    USB/ETH Reconnect Version ${RC_VER:-?} installiert, Symbol: ${LAUNCHER}"
+    echo "    Im Terminal geht auch: sudo ${APP_DIR}/usb_eth_reconnect.sh"
 }
 
 do_bootscreen() {
@@ -1238,7 +1310,7 @@ run_all() {
         if [ "$UI" = "dialog" ]; then
             # Neustart nach 10 s, mit Knopf zum Abbrechen
             if dialog --title "$TITLE" --ok-label "Jetzt neu starten" --cancel-label "Nicht neu starten" \
-                    --pause "Alles eingerichtet.\n\nNetzwerk-Fix und Namensschutz sind eingeschaltet\n(Ausschalten über Punkt 7 und 8).\n\nDer Pi startet in 10 Sekunden neu." 15 64 10 < /dev/tty > /dev/tty 2>&1; then
+                    --pause "Alles eingerichtet.\n\nNetzwerk-Fix und Namensschutz sind eingeschaltet\n(Ausschalten über Punkt 8 und 9).\n\nDer Pi startet in 10 Sekunden neu." 15 64 10 < /dev/tty > /dev/tty 2>&1; then
                 do_reboot
             fi
         else
@@ -1260,9 +1332,10 @@ show_menu() {
         "4" "$(label backup)"
         "5" "$(label bootscreen)"
         "6" "$(label updater)"
-        "7" "Netzwerk-Fix (Pi direkt am PC)  [$(netfix_state)]"
-        "8" "Namensschutz (.local nur per Kabel)  [$(namefix_state)]"
-        "9" "Neustart"
+        "7" "$(label reconnect)"
+        "8" "Netzwerk-Fix (Pi direkt am PC)  [$(netfix_state)]"
+        "9" "Namensschutz (.local nur per Kabel)  [$(namefix_state)]"
+        "10" "Neustart"
         "0" "Beenden"
     )
     local def=()
@@ -1270,10 +1343,10 @@ show_menu() {
     case "$UI" in
         dialog)
             dialog --title "$TITLE" --ok-label "Auswählen" --cancel-label "Beenden" "${def[@]}" \
-                --menu "$text" 22 74 10 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 23 74 11 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
         whiptail)
             whiptail --title "$TITLE" --ok-button "Auswählen" --cancel-button "Beenden" "${def[@]}" \
-                --menu "$text" 22 74 10 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
+                --menu "$text" 23 74 11 "${items[@]}" 3>&1 1>&2 2>&3 < /dev/tty || echo "0" ;;
         *)
             {
                 echo ""
@@ -1304,9 +1377,10 @@ while true; do
         4) run_box "${TITLES[backup]}" step backup ;;
         5) run_box "${TITLES[bootscreen]}" step bootscreen ;;
         6) run_box "${TITLES[updater]}" step updater ;;
-        7) netfix_toggle ;;
-        8) namefix_menu ;;
-        9) ask_reboot ;;
+        7) run_box "${TITLES[reconnect]}" step reconnect ;;
+        8) netfix_toggle ;;
+        9) namefix_menu ;;
+        10) ask_reboot ;;
         0|"")
             if need_reboot && ui_yesno "Einige Änderungen werden erst nach einem Neustart aktiv.\n\nJetzt neu starten?"; then
                 do_reboot
