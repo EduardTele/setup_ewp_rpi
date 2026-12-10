@@ -16,25 +16,41 @@ Versionsprüfung:
   - Installierte Version: schreiben die Installer selbst nach
     /var/lib/ewp-updater/versions/<besitzer>_<repo>. Für andere Projekte merkt
     sich der Updater die Version nach einem erfolgreichen Lauf (Code 0).
+
+Private Repos (GitUSB):
+  - Ein GitHub-Zugangsschlüssel (Fine-grained Token, nur Lesen) liegt mit PIN
+    verschlüsselt als ewp-github.key auf einem USB-Stick. Einstellungen ->
+    "GitUSB hinzufügen" liest ihn ein und speichert ihn in
+    ~/.config/ewp-updater/github.key (Rechte 600).
+  - Der Schlüssel wird nur an raw.githubusercontent.com und api.github.com
+    gesendet und dem Terminal als EWP_GITHUB_TOKEN übergeben (nie im Befehlstext).
+  - Stick erstellen: Einstellungen -> "GitUSB-Stick erstellen" oder
+    python3 ewp_updater.py --make-gitusb [ordner-des-sticks]
 """
 import os
 import re
 import sys
 import json
+import glob
 import time
 import fcntl
 import queue
 import shlex
 import shutil
 import hashlib
+import getpass
 import datetime
 import threading
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
-import tkinter as tk
+try:
+    import tkinter as tk
+except ImportError:      # --make-gitusb geht auch ohne Oberfläche
+    tk = None
 
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -44,16 +60,38 @@ INSTALLED_FILE = os.path.join(CONFIG_DIR, "installed.json")
 SYSTEM_VERSION_DIR = "/var/lib/ewp-updater/versions"
 SHOW_REQUEST = "/tmp/ewp_updater_%d.show" % os.getuid()
 
+# GitHub-Zugangsschlüssel (GitUSB)
+GITHUB_KEY_FILE = os.path.join(CONFIG_DIR, "github.key")
+GITHUB_INFO_FILE = os.path.join(CONFIG_DIR, "github.json")   # Benutzername, Ablaufdatum (nicht geheim)
+GITUSB_NAME = "ewp-github.key"
+GITUSB_MAGIC = "EWP-GITHUB-KEY-1"
+GITHUB_HOSTS = ("raw.githubusercontent.com", "api.github.com")
+GITHUB_API = "https://api.github.com"
+TOKEN_RE = re.compile(r"[A-Za-z0-9_]{20,255}")
+PIN_MIN, PIN_MAX = 6, 12
+OPENSSL_ARGS = ["enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-md", "sha256", "-a", "-A"]
+TOKEN_HANDOVER_PREFIX = "ewp_updater_token_"
+
 RAW_RE = re.compile(r"https://raw\.githubusercontent\.com/([^/\s\"'?]+)/([^/\s\"'?]+)/([^/\s\"'?]+)/[^\s\"'?]+")
 XML_RE = re.compile(r"<version>\s*([^<\s]+)\s*</version>", re.I)
 VERSION_RE = re.compile(r"^[ \t]*(?:export[ \t]+)?[A-Z][A-Z0-9_]*VERSION[ \t]*=[ \t]*[\"']?([0-9][0-9A-Za-z.+-]*)", re.M)
 
+# Befehl für install.sh aus einem GitHub-Repo. Ist ein Schlüssel vorhanden, steht er
+# beim Ausführen in $EWP_GITHUB_TOKEN und wird nur dann als Header mitgeschickt.
+INSTALL_CMD = ("curl -sSL ${EWP_GITHUB_TOKEN:+-H \"Authorization: token $EWP_GITHUB_TOKEN\"} "
+               "\"https://raw.githubusercontent.com/%s/%s/%s/install.sh?$(date +%%s)\" | bash")
+
 DEFAULT_PROJECTS = [
-    {"title": "Display-Treiber",
-     "command": "curl -sSL \"https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh?$(date +%s)\" | bash"},
-    {"title": "Setup",
-     "command": "curl -sSL \"https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh?$(date +%s)\" | bash"},
+    {"title": "Display-Treiber", "command": INSTALL_CMD % ("EduardTele", "display_hat_rpi", "main")},
+    {"title": "Setup", "command": INSTALL_CMD % ("EduardTele", "setup_ewp_rpi", "main")},
 ]
+# Frühere Standardbefehle (ohne Schlüssel) werden beim Laden auf die neuen umgestellt
+OLD_DEFAULT_COMMANDS = {
+    "curl -sSL \"https://raw.githubusercontent.com/EduardTele/display_hat_rpi/main/install.sh?$(date +%s)\" | bash":
+        DEFAULT_PROJECTS[0]["command"],
+    "curl -sSL \"https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh?$(date +%s)\" | bash":
+        DEFAULT_PROJECTS[1]["command"],
+}
 
 COL = {
     "bg": "#0F1E36", "card": "#162B4D", "card2": "#1D3760", "line": "#2A4A7A",
@@ -75,13 +113,21 @@ def load_projects():
     try:
         with open(CONFIG_FILE) as f:
             data = json.load(f)
-        projects = []
+        projects, migrated = [], False
         for p in data.get("projects", []):
             if p.get("title") and p.get("command"):
-                entry = {"title": str(p["title"]), "command": str(p["command"])}
+                cmd = str(p["command"])
+                if cmd in OLD_DEFAULT_COMMANDS:
+                    cmd, migrated = OLD_DEFAULT_COMMANDS[cmd], True
+                entry = {"title": str(p["title"]), "command": cmd}
                 if p.get("version_url"):
                     entry["version_url"] = str(p["version_url"])
                 projects.append(entry)
+        if migrated:
+            try:
+                save_projects(projects)
+            except OSError:
+                pass
         return projects, ""
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
         # Defekte Datei nicht stillschweigend überschreiben, sondern sichern
@@ -168,8 +214,8 @@ def mark_installed(url, version):
 
 def _download(url, timeout):
     sep = "&" if "?" in url else "?"
-    req = urllib.request.Request(url + sep + "t=%d" % int(time.time()),
-                                 headers={"Cache-Control": "no-cache", "User-Agent": "ewp-updater"})
+    req = _request(url + sep + "t=%d" % int(time.time()), load_token(),
+                   {"Cache-Control": "no-cache"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read(1024 * 1024).decode("utf-8", "replace")
 
@@ -189,6 +235,242 @@ def fetch_remote_version(url, timeout=8, fallback=""):
         if err.code == 404 and fallback and fallback != url:
             return parse_version(_download(fallback, timeout))
         raise
+
+
+# ------------------------------------------------------------------
+# GitHub-Zugangsschlüssel (GitUSB)
+# ------------------------------------------------------------------
+class GitHubError(Exception):
+    """Fehler mit verständlicher deutscher Meldung."""
+
+
+def is_github_url(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and (parts.hostname or "").lower() in GITHUB_HOSTS
+
+
+def _request(url, token="", headers=None):
+    """Anfrage; der Schlüssel geht nur an GitHub-Adressen und nicht bei Weiterleitungen mit."""
+    h = {"User-Agent": "ewp-updater"}
+    h.update(headers or {})
+    req = urllib.request.Request(url, headers=h)
+    if token and is_github_url(url):
+        req.add_unredirected_header("Authorization", "token " + token)
+    return req
+
+
+def load_token():
+    try:
+        with open(GITHUB_KEY_FILE) as f:
+            token = f.readline().strip()
+    except OSError:
+        return ""
+    return token if TOKEN_RE.fullmatch(token) else ""
+
+
+def load_github_info():
+    try:
+        with open(GITHUB_INFO_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_private(path, text):
+    """Datei nur für den Besitzer lesbar (600) schreiben."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, text.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def save_token(token, login, expires=""):
+    _write_private(GITHUB_KEY_FILE, token + "\n")
+    _write_private(GITHUB_INFO_FILE, json.dumps({"login": login, "expires": expires}))
+
+
+def remove_token():
+    """Schlüssel löschen. Rückgabe: True, wenn danach keine Schlüsseldatei mehr da ist."""
+    for path in (GITHUB_KEY_FILE, GITHUB_KEY_FILE + ".tmp", GITHUB_INFO_FILE):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+    return not os.path.exists(GITHUB_KEY_FILE)
+
+
+def fmt_expiry(value):
+    """'2027-03-01 00:00:00 UTC' -> '01.03.2027'"""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", value or "")
+    return "%s.%s.%s" % (m.group(3), m.group(2), m.group(1)) if m else ""
+
+
+def github_api(path, token, timeout=15):
+    """GitHub-API abfragen -> (daten, header)."""
+    url = path if path.startswith("https://") else GITHUB_API + path
+    req = _request(url, token, {"Accept": "application/vnd.github+json",
+                                "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8")), r.headers
+    except urllib.error.HTTPError as err:
+        if err.code == 401:
+            raise GitHubError("Der GitHub-Schlüssel ist ungültig oder abgelaufen.")
+        if err.code in (403, 429) and err.headers.get("X-RateLimit-Remaining") == "0":
+            raise GitHubError("GitHub-Abfragelimit erreicht – bitte später erneut versuchen.")
+        if err.code == 403:
+            raise GitHubError("Keine Berechtigung – Rechte des GitHub-Schlüssels prüfen.")
+        if err.code == 404:
+            raise GitHubError("Nicht gefunden (404).")
+        raise GitHubError("GitHub meldet Fehler %d." % err.code)
+    except (urllib.error.URLError, OSError):
+        raise GitHubError("GitHub nicht erreichbar – Internetverbindung prüfen.")
+    except ValueError:
+        raise GitHubError("Unerwartete Antwort von GitHub.")
+
+
+def github_check_token(token):
+    """Schlüssel prüfen -> (benutzername, ablaufdatum). Wirft GitHubError."""
+    if not TOKEN_RE.fullmatch(token or ""):
+        raise GitHubError("Das ist kein gültiger GitHub-Schlüssel.")
+    data, headers = github_api("/user", token)
+    login = str(data.get("login", "")) if isinstance(data, dict) else ""
+    if not login:
+        raise GitHubError("Unerwartete Antwort von GitHub.")
+    return login, headers.get("GitHub-Authentication-Token-Expiration", "") or ""
+
+
+def github_list_repos(token):
+    """Alle Repos, auf die der Schlüssel Zugriff hat (mit Seitenweise-Abruf)."""
+    url = GITHUB_API + "/user/repos?per_page=100&sort=updated"
+    repos = []
+    for _ in range(30):
+        data, headers = github_api(url, token)
+        if not isinstance(data, list):
+            raise GitHubError("Unerwartete Antwort von GitHub.")
+        for r in data:
+            try:
+                repos.append({"owner": r["owner"]["login"], "name": r["name"],
+                              "branch": r.get("default_branch") or "main",
+                              "private": bool(r.get("private")),
+                              "description": r.get("description") or ""})
+            except (KeyError, TypeError):
+                continue
+        m = re.search(r'<([^>]+)>;\s*rel="next"', headers.get("Link", "") or "")
+        if not m or not is_github_url(m.group(1)):
+            break
+        url = m.group(1)
+    return repos
+
+
+def github_has_file(token, owner, name, branch, path="install.sh"):
+    """True / False (404) / None (unklar)."""
+    try:
+        github_api("/repos/%s/%s/contents/%s?ref=%s" % (
+            urllib.parse.quote(owner), urllib.parse.quote(name), path,
+            urllib.parse.quote(branch, safe="")), token)
+        return True
+    except GitHubError as err:
+        return False if "404" in str(err) else None
+
+
+def readable_title(name):
+    return re.sub(r"\s+", " ", re.sub(r"[_\-.]+", " ", name)).strip() or name
+
+
+def _openssl(args, data, pin):
+    """openssl enc aufrufen; die PIN geht über eine Pipe (nicht in der Befehlszeile)."""
+    if not shutil.which("openssl"):
+        raise GitHubError("Das Programm openssl fehlt (sudo apt install openssl).")
+    r, w = os.pipe()
+    try:
+        os.write(w, (pin + "\n").encode("utf-8"))
+        os.close(w)
+        w = None
+        p = subprocess.run(["openssl"] + OPENSSL_ARGS + args + ["-pass", "fd:%d" % r],
+                           input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           pass_fds=(r,), timeout=120)
+    finally:
+        os.close(r)
+        if w is not None:
+            os.close(w)
+    return p.returncode, p.stdout
+
+
+def encrypt_token(token, pin):
+    rc, out = _openssl(["-salt"], (GITUSB_MAGIC + "\n" + token + "\n").encode("utf-8"), pin)
+    if rc != 0 or not out.strip():
+        raise GitHubError("Verschlüsseln fehlgeschlagen.")
+    return ("# EWP GitUSB-Schlüssel (GitHub-Token, mit PIN verschlüsselt)\n"
+            + out.decode("ascii").strip() + "\n")
+
+
+def decrypt_token(text, pin):
+    data = "".join(l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#"))
+    if not data:
+        raise GitHubError("Die Schlüsseldatei ist leer oder beschädigt.")
+    rc, out = _openssl(["-d"], data.encode("ascii", "replace"), pin)
+    lines = out.decode("utf-8", "replace").splitlines() if rc == 0 else []
+    if len(lines) < 2 or lines[0] != GITUSB_MAGIC:
+        raise GitHubError("Falsche PIN (oder die Schlüsseldatei ist beschädigt).")
+    token = lines[1].strip()
+    if not TOKEN_RE.fullmatch(token):
+        raise GitHubError("Die Schlüsseldatei ist beschädigt.")
+    return token
+
+
+def usb_mounts():
+    """Eingehängte Laufwerke unter /media/<benutzer>/* und /media/*."""
+    user = getpass.getuser()
+    found = []
+    for pattern in ("/media/%s/*" % user, "/media/*"):
+        for path in sorted(glob.glob(pattern)):
+            if os.path.isdir(path) and os.path.ismount(path) and path not in found:
+                found.append(path)
+    return found
+
+
+def find_gitusb_keys():
+    return [os.path.join(m, GITUSB_NAME) for m in usb_mounts()
+            if os.path.isfile(os.path.join(m, GITUSB_NAME))]
+
+
+def write_gitusb(mount, token, pin):
+    """Verschlüsselten Schlüssel auf den Stick schreiben -> Dateipfad."""
+    text = encrypt_token(token, pin)
+    if decrypt_token(text, pin) != token:
+        raise GitHubError("Prüfung nach dem Verschlüsseln fehlgeschlagen.")
+    path = os.path.join(mount, GITUSB_NAME)
+    try:
+        with open(path, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as err:
+        raise GitHubError("Konnte nicht auf den Stick schreiben: %s" % err.strerror)
+    subprocess.run(["sync"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return path
+
+
+def repo_of(project):
+    """(besitzer, repo) in Kleinbuchstaben aus Befehl oder Versionsprüfung."""
+    for text in (project.get("command", ""), project.get("version_url", "")):
+        m = RAW_RE.search(text or "")
+        if m:
+            return m.group(1).lower(), m.group(2).lower()
+    return None
 
 
 def _as_tuple(v):
@@ -233,9 +515,48 @@ def _lxterminal_no_remote():
         return False
 
 
+def _handover_dir():
+    run = os.environ.get("XDG_RUNTIME_DIR", "")
+    if run and os.path.isdir(run) and os.access(run, os.W_OK):
+        return run
+    return CONFIG_DIR
+
+
+def cleanup_token_handover(max_age=600):
+    """Liegengebliebene Übergabedateien (z. B. Terminal startete nicht) entfernen."""
+    for path in glob.glob(os.path.join(_handover_dir(), TOKEN_HANDOVER_PREFIX + "*")):
+        try:
+            if time.time() - os.path.getmtime(path) > max_age:
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def token_handover():
+    """Schlüssel für das Terminal in einer Datei (600) bereitlegen -> Pfad oder ''.
+    So steht er nie im Befehlstext; das Terminal liest ihn ein und löscht die Datei sofort."""
+    token = load_token()
+    if not token:
+        return ""
+    path = os.path.join(_handover_dir(), "%s%d_%d" % (TOKEN_HANDOVER_PREFIX, os.getuid(),
+                                                       int(time.time() * 1000)))
+    try:
+        _write_private(path, token + "\n")
+    except OSError:
+        return ""
+    return path
+
+
 def open_terminal(title, command, mark_url="", mark_version=""):
     """Startet den Befehl im Terminal. Rückgabe: Datei, die am Ende angelegt wird."""
     done_file = "/tmp/ewp_updater_%d_%d.done" % (os.getuid(), int(time.time() * 1000))
+    # GitHub-Schlüssel als Umgebungsvariable EWP_GITHUB_TOKEN (nicht im Befehlstext)
+    key_file = token_handover()
+    key = ""
+    if key_file:
+        q = shlex.quote(key_file)
+        key = ("EWP_GITHUB_TOKEN=\"$(head -n 1 %s 2>/dev/null)\"; rm -f %s; "
+               "[ -n \"$EWP_GITHUB_TOKEN\" ] && export EWP_GITHUB_TOKEN || unset EWP_GITHUB_TOKEN; " % (q, q))
     # Nach erfolgreichem Lauf die Version merken (für Projekte ohne eigene Versionsdatei)
     mark = ""
     if mark_url and mark_version:
@@ -244,7 +565,7 @@ def open_terminal(title, command, mark_url="", mark_version=""):
             shlex.quote(mark_url), shlex.quote(mark_version))
     # Am Ende ein Fenster mit OK-Knopf (per Touch/Maus antippbar), sonst Enter
     # Die Merker-Datei wird auch angelegt, wenn das Fenster vorzeitig geschlossen wird
-    script = ("trap " + shlex.quote("touch " + shlex.quote(done_file)) + " EXIT; "
+    script = (key + "trap " + shlex.quote("touch " + shlex.quote(done_file)) + " EXIT; "
               "trap 'exit 129' HUP INT TERM; " +
               command + "; rc=$?; echo; "
               "if [ $rc -eq 0 ]; then " + mark + "m='Fertig.'; else m=\"Beendet mit Fehlercode $rc.\"; fi; "
@@ -252,19 +573,27 @@ def open_terminal(title, command, mark_url="", mark_version=""):
               "if command -v dialog >/dev/null 2>&1; then "
               "dialog --title 'Updater' --ok-label 'Fenster schließen' --msgbox \"$m\" 7 46; "
               "else read -r -p 'Enter drücken zum Schließen ...' _; fi")
-    if shutil.which("lxterminal"):
-        cmd = ["lxterminal", "--title=" + title, "--geometry=84x26"]
-        if _lxterminal_no_remote():
-            cmd.append("--no-remote")
-        cmd += ["-e", "bash -c " + shlex.quote(script)]
-    elif shutil.which("x-terminal-emulator"):
-        cmd = ["x-terminal-emulator", "-e", "bash", "-c", script]
-    elif shutil.which("xterm"):
-        cmd = ["xterm", "-T", title, "-e", "bash", "-c", script]
-    else:
-        raise RuntimeError("Kein Terminal-Programm gefunden (lxterminal, x-terminal-emulator, xterm).")
-    subprocess.Popen(cmd, start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        if shutil.which("lxterminal"):
+            cmd = ["lxterminal", "--title=" + title, "--geometry=84x26"]
+            if _lxterminal_no_remote():
+                cmd.append("--no-remote")
+            cmd += ["-e", "bash -c " + shlex.quote(script)]
+        elif shutil.which("x-terminal-emulator"):
+            cmd = ["x-terminal-emulator", "-e", "bash", "-c", script]
+        elif shutil.which("xterm"):
+            cmd = ["xterm", "-T", title, "-e", "bash", "-c", script]
+        else:
+            raise RuntimeError("Kein Terminal-Programm gefunden (lxterminal, x-terminal-emulator, xterm).")
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        if key_file:
+            try:
+                os.remove(key_file)
+            except OSError:
+                pass
+        raise
     return done_file
 
 
@@ -281,6 +610,10 @@ class UpdaterApp:
         self.main_visible = False
         self.fullscreen = False
         self.running = None       # (Titel, Merker-Datei) eines laufenden Updates
+        self.ui_q = queue.Queue()  # Ergebnisse von Hintergrund-Aufgaben (GitHub)
+        self.view = 0             # zählt Ansichtswechsel; alte Ergebnisse werden verworfen
+        self.gh_state = None      # None (ungeprüft) | "ok" | "invalid" | "offline"
+        cleanup_token_handover()
 
         root.title("EWP Touch – Updater v%s" % APP_VERSION)
         root.configure(bg=COL["bg"])
@@ -349,8 +682,26 @@ class UpdaterApp:
     def clear(self):
         self.main_visible = False
         self.cards = []
+        self.view += 1
+        self.root.unbind("<Key>")
         for w in self.body.winfo_children():
             w.destroy()
+
+    def bg(self, func, done, *args):
+        """func(*args) im Hintergrund ausführen; done(ok, ergebnis) danach in der Oberfläche,
+        aber nur, wenn die Ansicht inzwischen nicht gewechselt wurde."""
+        view = self.view
+
+        def work():
+            try:
+                res = (True, func(*args))
+            except GitHubError as err:
+                res = (False, str(err))
+            except Exception as err:  # noqa
+                res = (False, "Fehler: %s" % err)
+            self.ui_q.put((view, done, res))
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------- Versionsprüfung ----------
     def check_all(self):
@@ -367,6 +718,9 @@ class UpdaterApp:
         def work():
             try:
                 self.results.put((url, ("ok", fetch_remote_version(url, fallback=fallback))))
+            except urllib.error.HTTPError as err:
+                # 404 bei raw.githubusercontent.com: Datei fehlt oder Repo ist privat
+                self.results.put((url, ("error", "noaccess" if err.code in (401, 403, 404) else "")))
             except Exception:  # noqa
                 self.results.put((url, ("error", "")))
 
@@ -383,6 +737,13 @@ class UpdaterApp:
             pass
         if changed:
             self.update_cards()
+        try:
+            while True:
+                view, done, res = self.ui_q.get_nowait()
+                if view == self.view:
+                    done(*res)
+        except queue.Empty:
+            pass
         self.root.after(200, self.poll_results)
 
     def refresh_installed(self):
@@ -401,7 +762,7 @@ class UpdaterApp:
         if kind == "checking":
             return "checking", installed, ""
         if kind == "error":
-            return "error", installed, ""
+            return ("noaccess" if value == "noaccess" else "error"), installed, ""
         return compare_versions(installed, value), installed, value
 
     def describe(self, state, installed, remote):
@@ -421,6 +782,10 @@ class UpdaterApp:
         if state == "error":
             inst = ("Installiert: %s  ·  " % fmt_ver(installed)) if installed else ""
             return (inst + "GitHub nicht erreichbar", COL["muted"], "Aktualisieren", "primary")
+        if state == "noaccess":
+            inst = ("Installiert: %s  ·  " % fmt_ver(installed)) if installed else ""
+            hint = "Schlüssel hat keinen Zugriff?" if load_token() else "privat? → GitUSB hinzufügen"
+            return (inst + "Kein Zugriff (%s)" % hint, "#FCA5A5", "Aktualisieren", "primary")
         return ("Keine Versionsprüfung für diesen Befehl", COL["muted"], "Starten", "primary")
 
     def update_cards(self):
@@ -439,7 +804,7 @@ class UpdaterApp:
                             highlightthickness=2 if state == "newer" else 1)
             updates += state == "newer"
             pending += state == "checking"
-            unclear += state in ("unknown", "error")
+            unclear += state in ("unknown", "error", "noaccess")
         if pending:
             self.subtitle.configure(text="Prüfe auf neue Versionen …", fg=COL["muted"])
         elif updates:
@@ -631,6 +996,7 @@ class UpdaterApp:
         self.subtitle.configure(text="Einstellungen – Projekte verwalten")
         area, inner = self.scroll_area(self.body)
         area.pack(fill="both", expand=True)
+        self.github_card(inner, status)
 
         if not self.projects:
             tk.Label(inner, text="Keine Projekte eingetragen.", font=(FONT, 13),
@@ -752,11 +1118,539 @@ class UpdaterApp:
         self.button(bar, "Löschen", delete, kind="danger").pack(side="right")
         self.button(bar, "Zurück", lambda: self.show_settings()).pack(side="right", padx=(0, 10))
 
+    # ---------- GitHub / GitUSB ----------
+    def github_card(self, parent, status=""):
+        token = load_token()
+        info = load_github_info()
+        c = self.card(parent)
+        c.pack(fill="x", pady=(0, 8))
+        top = tk.Frame(c, bg=COL["card"])
+        top.pack(fill="x", padx=12, pady=(8, 2))
+        tk.Label(top, text="GitHub", font=(FONT, 13, "bold"), fg=COL["text"],
+                 bg=COL["card"]).pack(side="left")
+        if token and self.gh_state == "invalid":
+            text, color = "Schlüssel ungültig oder abgelaufen – bitte neuen GitUSB einlesen", "#FCA5A5"
+        elif token:
+            text = "GitHub verbunden als %s" % (info.get("login") or "?")
+            exp = fmt_expiry(info.get("expires", ""))
+            if exp:
+                text += "  ·  gültig bis %s" % exp
+            color = COL["ok"]
+            if self.gh_state == "offline":
+                text += "  (gerade nicht prüfbar)"
+        else:
+            text, color = "Kein Schlüssel – nur öffentliche Repos erreichbar", COL["muted"]
+        tk.Label(top, text=text, font=(FONT, 11, "bold"), fg=color, bg=COL["card"],
+                 anchor="w").pack(side="left", padx=(12, 0))
+        row = tk.Frame(c, bg=COL["card"])
+        row.pack(fill="x", padx=8, pady=(4, 8))
+        if token and self.gh_state != "invalid":
+            self.button(row, "Repos von GitHub hinzufügen", self.show_repos, kind="primary",
+                        small=True).pack(side="left", padx=4)
+        self.button(row, "GitUSB hinzufügen", self.show_gitusb_import, small=True).pack(side="left", padx=4)
+        row2 = tk.Frame(c, bg=COL["card"]) if token else row
+        if token:
+            row2.pack(fill="x", padx=8, pady=(0, 8))
+            self.button(row2, "Schlüssel entfernen", self.show_remove_key, kind="danger",
+                        small=True).pack(side="left", padx=4)
+        self.button(row2, "GitUSB-Stick erstellen", self.show_make_stick, kind="ghost",
+                    small=True).pack(side="right", padx=4)
+        # Schlüssel einmal pro Sitzung im Hintergrund prüfen
+        if token and self.gh_state is None:
+            self.gh_state = "checking"
+            self.bg(github_check_token, lambda ok, res: self._token_checked(ok, res, status), token)
+
+    def _token_checked(self, ok, res, status):
+        if ok:
+            self.gh_state = "ok"
+            info = load_github_info()
+            if info.get("login") != res[0] or info.get("expires") != res[1]:
+                try:
+                    _write_private(GITHUB_INFO_FILE, json.dumps({"login": res[0], "expires": res[1]}))
+                except OSError:
+                    pass
+        else:
+            self.gh_state = "invalid" if "ungültig" in res else "offline"
+        self.show_settings(status)
+
+    def message(self, head, text, color=None, buttons=None):
+        """Einfache Meldung mit Knöpfen [(text, befehl, art)]."""
+        self.clear()
+        self.subtitle.configure(text="GitHub-Schlüssel (GitUSB)", fg=COL["muted"])
+        c = self.card(self.body)
+        c.pack(fill="both", expand=True)
+        tk.Label(c, text=head, font=(FONT, 16, "bold"), fg=color or COL["text"], bg=COL["card"],
+                 wraplength=720, justify="left").pack(anchor="w", padx=16, pady=(16, 6))
+        if text:
+            tk.Label(c, text=text, font=(FONT, 12), fg=COL["muted"], bg=COL["card"],
+                     wraplength=720, justify="left").pack(anchor="w", padx=16)
+        bar = tk.Frame(self.body, bg=COL["bg"])
+        bar.pack(fill="x", pady=(10, 0))
+        if buttons is None:
+            buttons = [("Zurück", lambda: self.show_settings(), "normal")]
+        for label, cmd, kind in reversed(buttons):
+            self.button(bar, label, cmd, kind=kind).pack(side="right", padx=(10, 0))
+        return c
+
+    def busy(self, head, text=""):
+        self.message(head, text, buttons=[])
+        self.subtitle.configure(text="Bitte warten …", fg=COL["muted"])
+
+    # PIN-Eingabe mit Bildschirm-Zifferntastatur
+    def show_pin(self, head, hint, on_ok, on_back, error="", min_len=1):
+        self.clear()
+        self.subtitle.configure(text="PIN eingeben", fg=COL["muted"])
+        pin = []
+        wrap = tk.Frame(self.body, bg=COL["bg"])
+        wrap.pack(fill="both", expand=True)
+        left = self.card(wrap)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        tk.Label(left, text=head, font=(FONT, 15, "bold"), fg=COL["text"], bg=COL["card"],
+                 wraplength=330, justify="left").pack(anchor="w", padx=14, pady=(14, 4))
+        tk.Label(left, text=hint, font=(FONT, 11), fg=COL["muted"], bg=COL["card"],
+                 wraplength=330, justify="left").pack(anchor="w", padx=14)
+        dots = tk.Label(left, text="", font=(MONO, 24, "bold"), fg=COL["accent"], bg=COL["card2"],
+                        anchor="w", padx=12, pady=4)
+        dots.pack(fill="x", padx=14, pady=(12, 6))
+        err = tk.Label(left, text=error, font=(FONT, 11, "bold"), fg="#FCA5A5", bg=COL["card"],
+                       wraplength=330, justify="left")
+        err.pack(anchor="w", padx=14)
+
+        def show():
+            dots.configure(text=("● " * len(pin)).strip() or " ")
+
+        def press(d):
+            if len(pin) < PIN_MAX:
+                pin.append(d)
+                err.configure(text="")
+                show()
+
+        def back():
+            if pin:
+                pin.pop()
+                show()
+
+        def ok():
+            if len(pin) < min_len:
+                err.configure(text="Die PIN braucht mindestens %d Ziffern." % min_len)
+                return
+            on_ok("".join(pin))
+
+        pad = tk.Frame(wrap, bg=COL["bg"])
+        pad.pack(side="right", fill="y")
+        keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "OK"]
+        for i, k in enumerate(keys):
+            if k == "⌫":
+                cmd, kind = back, "normal"
+            elif k == "OK":
+                cmd, kind = ok, "primary"
+            else:
+                cmd, kind = (lambda d=k: press(d)), "normal"
+            b = self.button(pad, k, cmd, kind=kind)
+            b.configure(font=(FONT, 18, "bold"), width=3, pady=6)
+            b.grid(row=i // 3, column=i % 3, padx=3, pady=3, sticky="nsew")
+
+        def key(e):
+            if e.char and e.char.isdigit():
+                press(e.char)
+            elif e.keysym == "BackSpace":
+                back()
+            elif e.keysym in ("Return", "KP_Enter"):
+                ok()
+            elif e.keysym == "Escape":
+                on_back()
+
+        self.root.bind("<Key>", key)
+        show()
+        bar = tk.Frame(self.body, bg=COL["bg"])
+        bar.pack(fill="x", pady=(10, 0))
+        self.button(bar, "Zurück", on_back).pack(side="left")
+
+    # GitUSB einlesen
+    def show_gitusb_import(self):
+        files = find_gitusb_keys()
+        if not files:
+            self.message("USB-Stick einstecken",
+                         "Gesucht wird die Datei „%s“ auf eingesteckten USB-Sticks\n"
+                         "(unter /media/%s/ und /media/).\n\n"
+                         "Wird ein Stick nicht gefunden, kurz warten, bis er eingehängt ist,\n"
+                         "und dann auf „Erneut suchen“ tippen." % (GITUSB_NAME, getpass.getuser()),
+                         buttons=[("Zurück", lambda: self.show_settings(), "normal"),
+                                  ("Erneut suchen", self.show_gitusb_import, "primary")])
+            self.subtitle.configure(text="GitUSB hinzufügen", fg=COL["muted"])
+            # Stick automatisch erkennen, sobald er eingehängt ist
+            view = self.view
+
+            def again():
+                if self.view == view:
+                    if find_gitusb_keys():
+                        self.show_gitusb_import()
+                    else:
+                        self.root.after(2000, again)
+            self.root.after(2000, again)
+            return
+        if len(files) == 1:
+            self.ask_import_pin(files[0])
+            return
+        self.clear()
+        self.subtitle.configure(text="GitUSB hinzufügen – Stick wählen", fg=COL["muted"])
+        area, inner = self.scroll_area(self.body)
+        area.pack(fill="both", expand=True)
+        for path in files:
+            c = self.card(inner)
+            c.pack(fill="x", pady=3)
+            self.button(c, "Wählen", lambda f=path: self.ask_import_pin(f), kind="primary",
+                        small=True).pack(side="right", padx=10, pady=8)
+            tk.Label(c, text=path, font=(MONO, 11), fg=COL["text"], bg=COL["card"],
+                     anchor="w").pack(side="left", padx=12)
+        bar = tk.Frame(self.body, bg=COL["bg"])
+        bar.pack(fill="x", pady=(10, 0))
+        self.button(bar, "Zurück", lambda: self.show_settings()).pack(side="left")
+
+    def ask_import_pin(self, path, error=""):
+        self.show_pin("GitUSB-Schlüssel gefunden",
+                      "%s\nBitte die PIN des Schlüssels eingeben." % os.path.dirname(path),
+                      lambda pin: self.import_key(path, pin), lambda: self.show_settings(), error)
+
+    def import_key(self, path, pin):
+        self.busy("Schlüssel wird entschlüsselt und bei GitHub geprüft …")
+
+        def work():
+            try:
+                with open(path) as f:
+                    text = f.read(64 * 1024)
+            except OSError as err:
+                raise GitHubError("Schlüsseldatei nicht lesbar: %s" % err.strerror)
+            token = decrypt_token(text, pin)
+            login, expires = github_check_token(token)
+            save_token(token, login, expires)
+            return login
+
+        def done(ok, res):
+            if not ok:
+                if "PIN" in res:
+                    self.ask_import_pin(path, res)
+                else:
+                    self.message("Schlüssel konnte nicht eingelesen werden", res, "#FCA5A5",
+                                 [("Zurück", lambda: self.show_settings(), "normal"),
+                                  ("Nochmal", lambda: self.ask_import_pin(path), "primary")])
+                return
+            self.gh_state = "ok"
+            self.check_all()      # private Projekte jetzt mit Schlüssel prüfen
+            self.show_settings("GitHub verbunden als %s." % res)
+
+        self.bg(work, done)
+
+    def show_remove_key(self):
+        self.message("GitHub-Schlüssel entfernen?",
+                     "Der Schlüssel wird von diesem Pi gelöscht. Private Repos lassen sich danach\n"
+                     "nicht mehr prüfen oder aktualisieren, bis wieder ein GitUSB eingelesen wird.\n"
+                     "Die Projekte in der Liste bleiben erhalten.",
+                     buttons=[("Zurück", lambda: self.show_settings(), "normal"),
+                              ("Entfernen", self.remove_key, "danger")])
+
+    def remove_key(self):
+        self.gh_state = None
+        if remove_token():
+            self.check_all()
+            self.show_settings("Schlüssel entfernt.")
+        else:
+            self.message("Schlüssel konnte nicht gelöscht werden",
+                         "Bitte im Terminal löschen:\n  rm -f %s" % GITHUB_KEY_FILE, "#FCA5A5")
+
+    # Repos von GitHub hinzufügen
+    def show_repos(self):
+        token = load_token()
+        if not token:
+            self.show_settings()
+            return
+        self.clear()
+        self.subtitle.configure(text="Repos von GitHub hinzufügen", fg=COL["muted"])
+        area, inner = self.scroll_area(self.body)
+        area.pack(fill="both", expand=True)
+        loading = tk.Label(inner, text="Lade Repos von GitHub …", font=(FONT, 13),
+                           fg=COL["muted"], bg=COL["bg"])
+        loading.pack(anchor="w", pady=12)
+        bar = tk.Frame(self.body, bg=COL["bg"])
+        bar.pack(fill="x", pady=(10, 0))
+        self.button(bar, "Fertig", lambda: self.show_main(), kind="primary").pack(side="right")
+        self.button(bar, "Zurück", lambda: self.show_settings()).pack(side="right", padx=(0, 10))
+        note = tk.Label(bar, text="", font=(FONT, 11), fg=COL["ok"], bg=COL["bg"], anchor="w")
+        note.pack(side="left", fill="x", expand=True)
+
+        def listed(ok, res):
+            loading.destroy()
+            if not ok:
+                tk.Label(inner, text=res, font=(FONT, 13, "bold"), fg="#FCA5A5", bg=COL["bg"],
+                         wraplength=700, justify="left").pack(anchor="w", pady=12)
+                if "ungültig" in res:
+                    self.gh_state = "invalid"
+                return
+            if not res:
+                tk.Label(inner, text="Keine Repos gefunden (Rechte des Schlüssels prüfen).",
+                         font=(FONT, 13), fg=COL["muted"], bg=COL["bg"]).pack(anchor="w", pady=12)
+                return
+            added = {repo_of(p) for p in self.projects}
+            rows = {}
+            for r in res:
+                rows[(r["owner"], r["name"])] = self.repo_row(inner, r, (r["owner"].lower(), r["name"].lower()) in added, note)
+            # Im Hintergrund prüfen, ob es eine install.sh gibt
+            todo = [r for r in res if (r["owner"].lower(), r["name"].lower()) not in added]
+            view = self.view
+
+            def check_files():
+                for r in todo:
+                    if self.view != view:
+                        return
+                    has = github_has_file(token, r["owner"], r["name"], r["branch"])
+                    self.ui_q.put((view, rows[(r["owner"], r["name"])], (True, has)))
+
+            threading.Thread(target=check_files, daemon=True).start()
+
+        self.bg(github_list_repos, listed, token)
+
+    def repo_row(self, parent, r, is_added, note):
+        c = self.card(parent)
+        c.pack(fill="x", pady=3)
+        right = tk.Frame(c, bg=COL["card"])
+        right.pack(side="right", padx=10, pady=6)
+        txt = tk.Frame(c, bg=COL["card"])
+        txt.pack(side="left", fill="x", expand=True, padx=12, pady=6)
+        head = tk.Frame(txt, bg=COL["card"])
+        head.pack(anchor="w")
+        tk.Label(head, text=self.short(r["name"], 32), font=(FONT, 13, "bold"), fg=COL["text"],
+                 bg=COL["card"]).pack(side="left")
+        tk.Label(head, text=" privat " if r["private"] else " öffentlich ", font=(FONT, 9, "bold"),
+                 bg=COL["yellow"] if r["private"] else COL["line"],
+                 fg="#2A1A00" if r["private"] else COL["text"]).pack(side="left", padx=(8, 0))
+        desc = tk.Label(txt, text=self.short(r["description"], 62) or r["owner"], font=(FONT, 10),
+                        fg=COL["muted"], bg=COL["card"], anchor="w")
+        desc.pack(anchor="w")
+
+        def mark_added():
+            for w in right.winfo_children():
+                w.destroy()
+            tk.Label(right, text="✓ hinzugefügt", font=(FONT, 12, "bold"), fg=COL["ok"],
+                     bg=COL["card"]).pack(padx=6, pady=8)
+
+        def add():
+            entry = {"title": readable_title(r["name"]),
+                     "command": INSTALL_CMD % (r["owner"], r["name"], r["branch"])}
+            self.projects.append(entry)
+            try:
+                save_projects(self.projects)
+            except OSError as err:
+                self.projects.pop()
+                note.configure(text="Speichern fehlgeschlagen: %s" % err, fg="#FCA5A5")
+                return
+            url = version_url(entry)
+            if url:
+                self.check(url, fallback_url(entry))
+            mark_added()
+            note.configure(text="„%s“ hinzugefügt." % entry["title"], fg=COL["ok"])
+
+        if is_added:
+            mark_added()
+            return lambda ok, has: None
+        plus = self.button(right, "+", add, kind="primary")
+        plus.configure(font=(FONT, 20, "bold"), width=2, pady=2)
+        plus.pack()
+
+        def file_checked(ok, has):
+            if has is False and plus.winfo_exists():
+                plus.configure(state="disabled", bg=COL["btn"], fg=COL["muted"], cursor="")
+                desc.configure(text="keine install.sh – kann nicht hinzugefügt werden", fg="#FCA5A5")
+        return file_checked
+
+    # GitUSB-Stick erstellen
+    def show_make_stick(self):
+        mounts = usb_mounts()
+        if not mounts:
+            self.message("USB-Stick einstecken",
+                         "Auf den Stick wird die Datei „%s“ geschrieben (mit PIN verschlüsselt).\n"
+                         "Andere Dateien auf dem Stick bleiben erhalten." % GITUSB_NAME,
+                         buttons=[("Zurück", lambda: self.show_settings(), "normal"),
+                                  ("Erneut suchen", self.show_make_stick, "primary")])
+            self.subtitle.configure(text="GitUSB-Stick erstellen", fg=COL["muted"])
+            return
+        self.clear()
+        self.subtitle.configure(text="GitUSB-Stick erstellen – 1/3 Stick wählen", fg=COL["muted"])
+        area, inner = self.scroll_area(self.body)
+        area.pack(fill="both", expand=True)
+        for m in mounts:
+            c = self.card(inner)
+            c.pack(fill="x", pady=3)
+            self.button(c, "Wählen", lambda mm=m: self.make_stick_token(mm), kind="primary",
+                        small=True).pack(side="right", padx=10, pady=8)
+            extra = "  (enthält schon einen Schlüssel – wird ersetzt)" if os.path.isfile(
+                os.path.join(m, GITUSB_NAME)) else ""
+            tk.Label(c, text=m + extra, font=(MONO, 11), fg=COL["text"], bg=COL["card"],
+                     anchor="w").pack(side="left", padx=12)
+        bar = tk.Frame(self.body, bg=COL["bg"])
+        bar.pack(fill="x", pady=(10, 0))
+        self.button(bar, "Zurück", lambda: self.show_settings()).pack(side="left")
+        self.button(bar, "Erneut suchen", self.show_make_stick).pack(side="right")
+
+    def make_stick_token(self, mount, error="", value=""):
+        self.clear()
+        self.subtitle.configure(text="GitUSB-Stick erstellen – 2/3 GitHub-Token", fg=COL["muted"])
+        c = self.card(self.body)
+        c.pack(fill="both", expand=True)
+        tk.Label(c, text="GitHub-Token eingeben", font=(FONT, 15, "bold"), fg=COL["text"],
+                 bg=COL["card"]).pack(anchor="w", padx=16, pady=(14, 4))
+        tk.Label(c, text="Fine-grained Token (beginnt mit „github_pat_“), Rechte: Contents read-only.\n"
+                         "Dafür wird eine Tastatur gebraucht, oder per VNC einfügen.",
+                 font=(FONT, 11), fg=COL["muted"], bg=COL["card"], justify="left").pack(anchor="w", padx=16)
+        e = tk.Entry(c, font=(MONO, 12), bg=COL["card2"], fg=COL["text"], show="•",
+                     insertbackground=COL["text"], relief="flat", highlightthickness=1,
+                     highlightbackground=COL["line"], highlightcolor=COL["accent"])
+        e.pack(fill="x", padx=16, pady=(10, 4), ipady=6)
+        e.insert(0, value)
+        e.focus_set()
+        tools = tk.Frame(c, bg=COL["card"])
+        tools.pack(anchor="w", padx=12)
+
+        def paste():
+            try:
+                e.delete(0, "end")
+                e.insert(0, self.root.clipboard_get().strip())
+            except tk.TclError:
+                err.configure(text="Zwischenablage ist leer.")
+
+        def toggle():
+            e.configure(show="" if e.cget("show") else "•")
+
+        self.button(tools, "Einfügen", paste, small=True).pack(side="left", padx=4)
+        self.button(tools, "Anzeigen", toggle, kind="ghost", small=True).pack(side="left", padx=4)
+        err = tk.Label(c, text=error, font=(FONT, 11, "bold"), fg="#FCA5A5", bg=COL["card"],
+                       wraplength=720, justify="left")
+        err.pack(anchor="w", padx=16, pady=(6, 0))
+
+        def nxt():
+            token = e.get().strip()
+            if not TOKEN_RE.fullmatch(token):
+                err.configure(text="Das sieht nicht wie ein GitHub-Token aus.")
+                return
+            self.make_stick_pin(mount, token)
+
+        e.bind("<Return>", lambda _e: nxt())
+        bar = tk.Frame(self.body, bg=COL["bg"])
+        bar.pack(fill="x", pady=(10, 0))
+        self.button(bar, "Weiter", nxt, kind="primary").pack(side="right")
+        self.button(bar, "Zurück", self.show_make_stick).pack(side="right", padx=(0, 10))
+
+    def make_stick_pin(self, mount, token, error=""):
+        back = lambda: self.make_stick_token(mount, value=token)  # noqa: E731
+        self.show_pin("PIN festlegen (3/3)",
+                      "Mindestens %d Ziffern. Ohne PIN lässt sich der Schlüssel nicht nutzen." % PIN_MIN,
+                      lambda pin: self.show_pin("PIN wiederholen", "Zur Bestätigung noch einmal eingeben.",
+                                                lambda pin2: self.write_stick(mount, token, pin, pin2),
+                                                back, min_len=PIN_MIN),
+                      back, error, min_len=PIN_MIN)
+
+    def write_stick(self, mount, token, pin, pin2):
+        if pin != pin2:
+            self.make_stick_pin(mount, token, "Die beiden PINs sind verschieden – bitte neu festlegen.")
+            return
+        self.busy("Token wird bei GitHub geprüft und auf den Stick geschrieben …")
+
+        def work():
+            login, expires = github_check_token(token)
+            path = write_gitusb(mount, token, pin)
+            return path, login, expires
+
+        def done(ok, res):
+            if not ok:
+                if "Stick" in res or "Verschlüsseln" in res or "openssl" in res:
+                    self.message("Stick konnte nicht erstellt werden", res, "#FCA5A5")
+                else:
+                    self.make_stick_token(mount, res, token)
+                return
+            path, login, expires = res
+            exp = fmt_expiry(expires)
+
+            def use_here():
+                try:
+                    save_token(token, login, expires)
+                except OSError as err:
+                    self.message("Speichern fehlgeschlagen", str(err), "#FCA5A5")
+                    return
+                self.gh_state = "ok"
+                self.check_all()
+                self.show_settings("GitHub verbunden als %s." % login)
+
+            self.message("GitUSB-Stick erstellt", "Datei: %s\nGitHub-Benutzer: %s%s\n\n"
+                         "PIN gut merken – sie steht nirgends.\n"
+                         "Den Stick kann man jetzt sicher entfernen." % (
+                             path, login, ("\nGültig bis: %s" % exp) if exp else ""), COL["ok"],
+                         [("Fertig", lambda: self.show_settings(), "normal"),
+                          ("Auch auf diesem Pi verwenden", use_here, "primary")])
+
+        self.bg(work, done)
+
+
+def make_gitusb_cli(target=""):
+    """python3 ewp_updater.py --make-gitusb [ordner]: Stick im Terminal erstellen."""
+    print("GitUSB-Stick erstellen (GitHub-Token mit PIN verschlüsselt)\n")
+    try:
+        if target:
+            mount = target
+        else:
+            mounts = usb_mounts()
+            if not mounts:
+                print("Kein USB-Stick gefunden (/media/%s/*, /media/*)." % getpass.getuser())
+                print("Stick einstecken oder Ordner angeben: --make-gitusb /media/pi/STICK")
+                return 1
+            for i, m in enumerate(mounts, 1):
+                print("  %d) %s" % (i, m))
+            choice = input("Stick wählen [1]: ").strip() or "1"
+            if not choice.isdigit() or not 1 <= int(choice) <= len(mounts):
+                print("Ungültige Auswahl.")
+                return 1
+            mount = mounts[int(choice) - 1]
+        if not os.path.isdir(mount):
+            print("Ordner nicht gefunden: %s" % mount)
+            return 1
+        if os.path.exists(os.path.join(mount, GITUSB_NAME)):
+            if input("Auf dem Stick liegt schon ein Schlüssel. Ersetzen? [j/N]: ").strip().lower() not in ("j", "ja", "y"):
+                return 1
+        token = getpass.getpass("GitHub-Token (Eingabe unsichtbar): ").strip()
+        if not TOKEN_RE.fullmatch(token):
+            print("Das sieht nicht wie ein GitHub-Token aus.")
+            return 1
+        print("Prüfe Token bei GitHub …")
+        login, expires = github_check_token(token)
+        print("OK – Benutzer %s%s" % (login, (", gültig bis %s" % fmt_expiry(expires)) if expires else ""))
+        while True:
+            pin = getpass.getpass("PIN festlegen (mind. %d Ziffern): " % PIN_MIN).strip()
+            if not (pin.isdigit() and PIN_MIN <= len(pin) <= PIN_MAX):
+                print("Nur Ziffern, %d bis %d Stellen." % (PIN_MIN, PIN_MAX))
+                continue
+            if getpass.getpass("PIN wiederholen: ").strip() != pin:
+                print("Die PINs sind verschieden.")
+                continue
+            break
+        path = write_gitusb(mount, token, pin)
+        print("\nFertig: %s" % path)
+        print("PIN gut merken. Am Pi: Updater -> Einstellungen -> GitUSB hinzufügen.")
+        return 0
+    except GitHubError as err:
+        print("FEHLER: %s" % err)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nAbgebrochen.")
+        return 1
+
 
 def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--mark":
         mark_installed(sys.argv[2], sys.argv[3])
         return
+    if len(sys.argv) >= 2 and sys.argv[1] == "--make-gitusb":
+        sys.exit(make_gitusb_cli(sys.argv[2] if len(sys.argv) > 2 else ""))
+    if tk is None:
+        print("python3-tk fehlt: sudo apt install python3-tk")
+        sys.exit(1)
     lock = open("/tmp/ewp_updater_%d.lock" % os.getuid(), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
