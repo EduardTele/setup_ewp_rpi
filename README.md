@@ -12,5 +12,6 @@ Im Menü einzeln oder zusammen auswählbar:
 - Backup-Werkzeug mit Desktop-Symbol
 - Eigener Startbildschirm
 - Updater für eigene Projekte
+- USB/ETH Reconnect: Ethernet und USB ohne Neustart zurückholen (Desktop-Symbol)
 - Netzwerk-Optionen für den Betrieb direkt am PC
 - Fester Gerätename im Netzwerk (nur per Kabel)

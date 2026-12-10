@@ -2,6 +2,10 @@
 
 ## Setup (`install.sh`)
 
+### 1.10.0 – 10.12.2026
+- Neues Tool „USB/ETH Reconnect“ (Menüpunkt 7, auch in „Alles einrichten“) mit Desktop-Symbol
+- Netzwerk-Fix und Namensschutz sind jetzt Punkt 8 und 9, Neustart Punkt 10
+
 ### 1.9.1 – 03.12.2026
 - „Alles einrichten“ ist eine Schnelleinrichtung: keine Rückfragen mehr, Netzwerk-Fix und
   Namensschutz werden direkt mit eingeschaltet, danach Neustart
@@ -83,6 +87,18 @@ sonst meldet der Updater keine neue Version.
 ### 1.0.0 – 02.12.2026
 - Erste Version: Projektliste mit Aktualisieren-Knopf, Ausführung im Terminal-Fenster
 - Einstellungen: Projekte hinzufügen, bearbeiten, löschen, sortieren
+
+## USB/ETH Reconnect (`usb_eth_reconnect.py`, `usb_eth_reconnect.sh`)
+
+Holt Ethernet und USB-Geräte ohne Neustart zurück (vor allem Pi 3B+, dessen LAN-Chip am USB hängt).
+Die Versionsnummer steht in `usb_eth_reconnect.py` (`APP_VERSION`).
+
+### 1.0.0 – 10.12.2026
+- Zeigt einige Sekunden, was vorher per USB angeschlossen ist, und den Ethernet-Status
+- Setzt in Stufen zurück: Netzwerkanschluss, LAN-Chip, alle USB-Geräte, bei Bedarf den ganzen USB-Bus
+- Zeigt danach, was jetzt angeschlossen ist (wieder da = grün, fehlt = rot), und schließt sich selbst
+- Überspringt den USB-Reset, wenn das System von einem USB-Laufwerk läuft
+- Reset-Skript auch im Terminal nutzbar: `sudo /opt/ewp/usb_eth_reconnect.sh`
 
 ## Backup-Tool (`usb_backup.py`)
 
