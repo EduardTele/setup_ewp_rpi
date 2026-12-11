@@ -2,6 +2,15 @@
 
 ## Setup (`install.sh`)
 
+### 1.13.2 – 11.12.2026
+- `EWP_PROJEKT_ANLEITUNG.md`: neue Pflicht-Regel 12 – jedes Projekt (auch neue) muss sich auch
+  **ohne Updater vom USB-Stick** installieren lassen: ZIP entpacken, auf den Stick, am Pi
+  `installieren.desktop` doppelklicken → „Ausführen“ oder „Im Terminal ausführen“
+- `install.sh`-Vorlage: installiert aus dem Ordner neben sich (Stick), öffnet sich ohne Terminal
+  selbst in einem Terminalfenster, wartet am Ende auf Enter, ältere Version nur nach Rückfrage,
+  überschreibt sich nicht mehr während der Ausführung; `ICON` für die Desktop-Verknüpfung
+- Neue Vorlagen `installieren.desktop` und README-Abschnitt; Prüfliste und `CLAUDE.md`-Vorlage ergänzt
+
 ### 1.13.1 – 11.12.2026
 - `EWP_PROJEKT_ANLEITUNG.md` überarbeitet: gehört nur in dieses Repo (nicht in die Projekt-Repos),
   die `CLAUDE.md`-Vorlage enthält die wichtigsten Regeln jetzt direkt

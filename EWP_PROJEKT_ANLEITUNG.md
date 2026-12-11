@@ -22,6 +22,10 @@
   ```
 
   Dabei ist `EWP_GITHUB_TOKEN` gesetzt (exportiert). stdin ist die Pipe, Eingaben nur über `/dev/tty`.
+- **Ohne Updater (USB-Stick):** Jedes Projekt lässt sich auch ohne Updater und ohne Internet
+  installieren: ZIP des Repos am PC entpacken (GitHub: Code → Download ZIP), Ordner auf einen
+  USB-Stick, am Pi **`installieren.desktop` doppelklicken → „Ausführen“ oder „Im Terminal
+  ausführen“**. Das Ergebnis ist dasselbe wie über den Updater (Versionseintrag, Verknüpfung, KEEP).
 - **Versionsprüfung:** Der Updater liest `<version>` aus `version.xml` auf GitHub (gleicher Branch)
   und vergleicht mit der installierten Version in
   `/var/lib/ewp-updater/versions/<OWNER>_<REPO>` (schreibt der Installer; Groß-/Kleinschreibung
@@ -46,10 +50,11 @@
 | `install.sh` | Installer nach der Vorlage unten (oberster Ordner, LF-Zeilenenden) |
 | `version.xml` | `<project><name>REPO</name><version>1.0.0</version></project>` |
 | `CHANGELOG.md` | Änderungen je Version mit Datum (TT.MM.JJJJ) |
-| `README.md` | Kurz: was es ist, wie installieren (über den Updater), was lokal bleibt |
+| `installieren.desktop` | Doppelklick-Start für die Installation vom USB-Stick (Vorlage unten) |
+| `README.md` | Kurz: was es ist, wie installieren (Updater **und** USB-Stick), was lokal bleibt |
 | `CLAUDE.md` | Regeln für KIs (Vorlage unten) |
 | Startskript, z. B. `start.sh` | startet das Programm aus dem eigenen Ordner (Vorlage unten) |
-| `.gitattributes` | `* text=auto`, `*.sh text eol=lf`, `*.py text eol=lf`, Binärdateien `binary` |
+| `.gitattributes` | `* text=auto`, `*.sh text eol=lf`, `*.py text eol=lf`, `*.desktop text eol=lf`, Binärdateien `binary` |
 | `.gitignore` | `__pycache__/`, IDE-Ordner, lokale Laufzeitdaten (z. B. `Protokolle/`) |
 
 ## 3. Regeln für den Installer
@@ -82,6 +87,21 @@
 11. Programme mit Oberfläche werden über den Autostart des Desktops gestartet (nicht systemd),
     damit sie den Bildschirm haben. Hardware-Dienste ohne Oberfläche dürfen systemd nutzen –
     das vorher mit dem Benutzer klären.
+12. **Installation ohne Updater (Pflicht, auch für jedes neue Projekt):** Neben dem Updater muss
+    das Projekt **vom USB-Stick per Doppelklick** installierbar sein: ZIP des Repos am PC entpacken,
+    Ordner auf den Stick, am Pi `installieren.desktop` doppelklicken → „Ausführen“ oder „Im Terminal
+    ausführen“ installiert. Dafür:
+    - `installieren.desktop` nach der Vorlage unten ins Repo (oberster Ordner). Nötig, weil
+      FAT32-Sticks `.sh`-Dateien nicht ausführbar einhängen – ein Doppelklick auf `install.sh`
+      öffnet dort nur den Texteditor. Die `.desktop`-Datei zeigt die Rückfrage auf jedem Stick.
+    - Die `install.sh`-Vorlage erkennt am `version.xml` neben sich, dass sie lokal läuft, und
+      installiert von dort (Stick bleibt unverändert; ältere Version nur nach Rückfrage;
+      `--online` erzwingt GitHub). Ohne Terminal gestartet öffnet sie sich selbst in einem
+      Terminalfenster und wartet am Ende auf Enter. Über den Updater (`curl … | bash`) ändert
+      sich nichts.
+    - Die README beschreibt beide Wege (Abschnitt „Ohne Updater: vom USB-Stick“).
+    - Öffentliche Repos zusätzlich mit einem Befehl:
+      `curl -sSL https://raw.githubusercontent.com/EduardTele/<REPO>/main/install.sh | bash`
 
 ## 4. Versionierung (bei JEDER Änderung)
 
@@ -99,8 +119,13 @@
 # ============================================================
 #  MEIN_PROJEKT - installieren / aktualisieren (für den EWP-Updater)
 #  (nur den Block "Projekt-Einstellungen" anpassen, der Rest ist für alle Projekte gleich)
-#  Wird normalerweise vom Updater gestartet (Repo ist privat, der
-#  Schlüssel kommt als EWP_GITHUB_TOKEN oder aus ~/.config/ewp-updater/github.key).
+#  Zwei Wege (gleiches Ergebnis):
+#   - Updater: lädt von GitHub (privates Repo: Schlüssel kommt als
+#     EWP_GITHUB_TOKEN oder aus ~/.config/ewp-updater/github.key).
+#   - Lokal ohne Updater/Internet: ZIP des Repos am PC entpacken, Ordner auf einen USB-Stick,
+#     am Pi auf dem Stick "installieren.desktop" (oder install.sh) doppelklicken ->
+#     "Ausführen" oder "Im Terminal ausführen". Liegt neben dem install.sh das Programm
+#     (version.xml), wird von dort installiert. --online erzwingt den Download von GitHub.
 #  Installiert nach: <Desktop>/<REPO>, legt die Desktop-Verknüpfung an.
 # ============================================================
 
@@ -111,6 +136,7 @@ REPO="MEIN_REPO"                          # genau wie auf GitHub geschrieben
 BRANCH="main"
 APP_NAME="Mein Projekt"                   # Anzeigename (Verknüpfung, Autostart)
 START_SCRIPT="start.sh"                   # Startskript im Repo
+ICON="icon.png"                           # Symbol der Desktop-Verknüpfung (PNG im Repo, optional)
 KEEP=("app_settings.json")                # lokale Daten, werden bei Updates nie überschrieben
 APT_PKGS=(python3-tk)                     # Debian-Pakete (keine pip-Pakete)
 
@@ -123,6 +149,43 @@ project_checks() {
 info() { echo ">>> $*"; }
 warn() { echo "    WARNUNG: $*"; }
 fail() { echo "FEHLER: $*"; exit 1; }
+hat_tty() { { true < /dev/tty; } 2>/dev/null; }
+
+# --- Aus einer Datei gestartet (USB-Stick, Doppelklick) oder per "curl | bash" (Updater)? ---
+SELF=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/$(basename "${BASH_SOURCE[0]}")"
+fi
+# Doppelklick -> "Ausführen" (ohne Terminal): in einem Terminalfenster neu starten, damit man
+# den Fortschritt sieht und das sudo-Passwort eingeben kann
+if [ -n "$SELF" ] && [ -z "${EWP_IM_TERMINAL:-}" ] && ! hat_tty && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+    CMD="EWP_IM_TERMINAL=1 bash $(q "$SELF")"
+    for a in "$@"; do CMD="$CMD $(q "$a")"; done
+    if command -v lxterminal >/dev/null 2>&1; then
+        NR=()
+        lxterminal --help 2>&1 | grep -q -- "--no-remote" && NR=(--no-remote)
+        lxterminal --title="${APP_NAME} installieren" "${NR[@]}" -e "bash -c $(q "$CMD")" && exit 0
+    elif command -v x-terminal-emulator >/dev/null 2>&1; then
+        x-terminal-emulator -e bash -c "$CMD" && exit 0
+    elif command -v xterm >/dev/null 2>&1; then
+        xterm -T "${APP_NAME} installieren" -e bash -c "$CMD" && exit 0
+    fi
+fi
+# Aus einer Datei im Terminal: Fenster am Ende offen lassen (Doppelklick schließt es sonst sofort)
+PAUSE=0
+[ -n "$SELF" ] && hat_tty && PAUSE=1
+WORK=""
+ende() {
+    local rc=$?
+    [ -n "$WORK" ] && rm -rf "$WORK"
+    if [ "$PAUSE" -eq 1 ]; then
+        echo ""
+        [ "$rc" -eq 0 ] || echo "Die Installation wurde NICHT abgeschlossen (siehe Meldung oben)."
+        read -r -p "Enter drücken zum Schließen ..." _ < /dev/tty
+    fi
+}
+trap ende EXIT
 
 # --- Benutzer bestimmen (auch bei "curl | sudo bash") ---
 if [ "$EUID" -eq 0 ]; then
@@ -164,22 +227,64 @@ if [ "${#AS_ROOT[@]}" -gt 0 ] && ! sudo -n true 2>/dev/null; then
 fi
 
 WORK="$(mktemp -d /tmp/fzt-install.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
 
-# --- 1. Programm von GitHub laden ---
-info "[1/4] Lade ${REPO} von GitHub ..."
-if ! gh_curl -fsSL -L "https://api.github.com/repos/${GITHUB_USER}/${REPO}/tarball/${BRANCH}" -o "${WORK}/repo.tgz"; then
-    if [ -z "${EWP_GITHUB_TOKEN:-}" ]; then
-        fail "Download fehlgeschlagen. Das Repo ist privat: zuerst im Updater unter Einstellungen „GitUSB hinzufügen“."
+DESKTOP_DIR="$(as_user xdg-user-dir DESKTOP 2>/dev/null || true)"
+if [ -z "$DESKTOP_DIR" ] || [ "$DESKTOP_DIR" = "$TARGET_HOME" ]; then
+    DESKTOP_DIR="${TARGET_HOME}/Desktop"
+fi
+APP_DIR="${DESKTOP_DIR}/${REPO}"
+
+# --- 1. Programm laden: lokal (Ordner neben diesem install.sh, z. B. USB-Stick) oder GitHub ---
+# "curl ... | bash" (Updater) hat keine Skriptdatei -> immer GitHub.
+SRC_DIR=""
+if [ "${1:-}" != "--online" ] && [ -n "$SELF" ]; then
+    SRC_DIR="$(dirname "$SELF")"
+    if [ ! -f "${SRC_DIR}/version.xml" ] || [ ! -f "${SRC_DIR}/${START_SCRIPT}" ]; then
+        SRC_DIR=""
+    elif [ -d "$APP_DIR" ] && [ "$SRC_DIR" = "$(cd "$APP_DIR" && pwd -P)" ]; then
+        SRC_DIR=""   # install.sh der installierten Kopie -> Update von GitHub
     fi
-    fail "Download fehlgeschlagen (Internet? Hat der GitHub-Schlüssel Zugriff auf ${REPO}?)."
 fi
 mkdir -p "${WORK}/src"
-tar -xzf "${WORK}/repo.tgz" -C "${WORK}/src" --strip-components=1 || fail "Download beschädigt."
+if [ -n "$SRC_DIR" ]; then
+    info "[1/4] Lokal installieren aus ${SRC_DIR} ..."
+else
+    info "[1/4] Lade ${REPO} von GitHub ..."
+fi
+if [ -n "$SRC_DIR" ]; then
+    # In einen Arbeitsordner kopieren - am Stick wird nichts verändert
+    (cd "$SRC_DIR" && tar -cf - --exclude=./.git .) | tar -xf - -C "${WORK}/src" --no-same-owner \
+        || fail "Kopieren vom Stick fehlgeschlagen."
+    # Rechte vom Stick (FAT/exFAT: alles ausführbar) auf normale Werte setzen
+    find "${WORK}/src" -type d -exec chmod 755 {} +
+    find "${WORK}/src" -type f -exec chmod 644 {} +
+elif ! gh_curl -fsSL -L "https://api.github.com/repos/${GITHUB_USER}/${REPO}/tarball/${BRANCH}" -o "${WORK}/repo.tgz"; then
+    if [ -z "${EWP_GITHUB_TOKEN:-}" ]; then
+        fail "Download fehlgeschlagen. Das Repo ist privat: zuerst im Updater unter Einstellungen „GitUSB hinzufügen“ - oder lokal vom USB-Stick installieren (README)."
+    fi
+    fail "Download fehlgeschlagen (Internet? Hat der GitHub-Schlüssel Zugriff auf ${REPO}?)."
+else
+    tar -xzf "${WORK}/repo.tgz" -C "${WORK}/src" --strip-components=1 || fail "Download beschädigt."
+fi
 NEW="${WORK}/src"
 V="$(sed -n 's:.*<version>[[:space:]]*\([^<[:space:]]*\)[[:space:]]*</version>.*:\1:p' "${NEW}/version.xml" 2>/dev/null | head -n 1)"
 [ -n "$V" ] && APP_VERSION="$V"
-echo "    Version ${APP_VERSION}"
+OLD_V="$(head -n 1 "/var/lib/ewp-updater/versions/${GITHUB_USER}_${REPO}" 2>/dev/null)"
+if [ -n "$OLD_V" ]; then
+    echo "    Version ${APP_VERSION} (installiert: ${OLD_V})"
+else
+    echo "    Version ${APP_VERSION}"
+fi
+# Lokal (Stick) eine ältere Version als die installierte? Nur nach Rückfrage.
+if [ -n "$SRC_DIR" ] && [ -n "$OLD_V" ] && [ "$OLD_V" != "$APP_VERSION" ] \
+   && [ "$(printf '%s\n%s\n' "$OLD_V" "$APP_VERSION" | sort -V | tail -n 1)" = "$OLD_V" ]; then
+    warn "Auf dem Stick ist eine ÄLTERE Version (${APP_VERSION}) als installiert (${OLD_V})."
+    ANTWORT=""
+    if [ -e /dev/tty ] && { true < /dev/tty; } 2>/dev/null; then
+        read -r -p "    Trotzdem installieren? [j/N] " ANTWORT < /dev/tty
+    fi
+    case "$ANTWORT" in j|J|ja|Ja|JA) ;; *) fail "Abgebrochen - nichts geändert." ;; esac
+fi
 
 # --- 2. Pakete ---
 info "[2/4] Prüfe benötigte Pakete ..."
@@ -198,11 +303,6 @@ fi
 project_checks
 
 # --- 3. Dateien installieren ---
-DESKTOP_DIR="$(as_user xdg-user-dir DESKTOP 2>/dev/null || true)"
-if [ -z "$DESKTOP_DIR" ] || [ "$DESKTOP_DIR" = "$TARGET_HOME" ]; then
-    DESKTOP_DIR="${TARGET_HOME}/Desktop"
-fi
-APP_DIR="${DESKTOP_DIR}/${REPO}"
 info "[3/4] Installiere nach ${APP_DIR} ..."
 as_user mkdir -p "$APP_DIR" || fail "Ordner ${APP_DIR} kann nicht angelegt werden."
 
@@ -237,6 +337,9 @@ fi
 find "$NEW" -type f \( -name '*.sh' -o -name '*.py' \) -exec sed -i 's/\r$//' {} +
 chmod 755 "${NEW}/${START_SCRIPT}" "${NEW}/install.sh" 2>/dev/null
 chmod -R a+rX "$NEW"
+# Läuft gerade das installierte install.sh selbst, darf es nicht überschrieben werden
+# (bash liest das Skript während der Ausführung weiter): alte Datei löschen, neue anlegen.
+rm -f "${APP_DIR}/install.sh"
 if [ "$(id -un)" = "$TARGET_USER" ]; then
     cp -a "${NEW}/." "${APP_DIR}/" || fail "Kopieren fehlgeschlagen."
 else
@@ -276,6 +379,7 @@ LAUNCHER="${DESKTOP_DIR}/${REPO}.desktop"
     echo "Comment=${APP_NAME} starten"
     echo "Exec=\"${APP_DIR}/${START_SCRIPT}\""
     echo "Path=${APP_DIR}"
+    [ -f "${APP_DIR}/${ICON}" ] && echo "Icon=${APP_DIR}/${ICON}"
     echo "Terminal=false"
     echo "Categories=Utility;"
 } > "${WORK}/launcher.desktop"
@@ -336,7 +440,35 @@ LOG="${LOG_DIR}/$(basename "$DIR").log"
 exec python3 "$DIR/main.py" >> "$LOG" 2>&1
 ```
 
-## 7. Vorlage `CLAUDE.md`
+## 7. Vorlage `installieren.desktop`
+
+Nur `Name` anpassen. Die `Exec`-Zeile genau so übernehmen (erprobt mit pcmanfm/libfm: `%k` ist dort
+der Ordner, ohne Anführungszeichen – daher `"$*"`; `desktop-file-validate` meckert, das ist egal).
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Mein Projekt installieren
+Comment=Installiert oder aktualisiert das Programm aus diesem Ordner (z. B. vom USB-Stick)
+Exec=bash -c 'd="$*"; [ -d "$d" ] || d="$(dirname "$d")"; [ -f "$d/install.sh" ] && exec bash "$d/install.sh"; echo "install.sh nicht gefunden in: $d"; read -r -p "Enter drücken zum Schließen ..." _' installieren %k
+Icon=system-software-install
+Terminal=true
+Categories=Utility;
+```
+
+README-Abschnitt dazu (Namen anpassen):
+
+```markdown
+### Ohne Updater: vom USB-Stick (auch ohne Internet am Pi)
+
+1. Am PC im Browser bei GitHub anmelden, bei diesem Repo **Code → Download ZIP**.
+2. ZIP **entpacken** und den Ordner `<REPO>-main` auf einen USB-Stick kopieren.
+3. Stick am Pi einstecken, den Ordner öffnen und **`installieren.desktop`** doppelklicken.
+4. Bei der Frage **„Ausführen“** oder **„Im Terminal ausführen“** drücken – beides installiert.
+   Ein Terminalfenster zeigt den Fortschritt; am Ende **Enter** drücken.
+```
+
+## 8. Vorlage `CLAUDE.md`
 
 ```markdown
 # Hinweise für Claude
@@ -348,6 +480,9 @@ installiert und aktualisiert. Muss auf Buster (Python 3.7) und Bookworm/Trixie l
   nie ausgeben; Pakete nur per `apt-get`, kein `pip`
 - Keine festen Pfade (`/home/pi/...`), immer relativ zum eigenen Ordner
 - Alles, was das Programm zur Laufzeit in seinen Ordner schreibt, gehört in `KEEP`
+- Installation muss auf zwei Wegen gehen: Updater und USB-Stick (Doppelklick auf
+  `installieren.desktop` im entpackten ZIP). Beide in der README beschreiben; nach Änderungen an
+  `install.sh` beide testen. Gilt auch für jedes neue Projekt.
 
 ## Bei jeder Änderung
 1. Backup nach `backups/v<alte Version>/`
@@ -357,7 +492,7 @@ installiert und aktualisiert. Muss auf Buster (Python 3.7) und Bookworm/Trixie l
 Lokale Daten am Pi (nie überschreiben): <z. B. app_settings.json, Protokolle/>
 ```
 
-## 8. Prüfliste vor dem Pull Request
+## 9. Prüfliste vor dem Pull Request
 
 - [ ] `bash -n install.sh` und `bash -n <startskript>` ohne Fehler
 - [ ] Python-Dateien mit Python-3.7-Syntax (`python3 -c "import ast;ast.parse(open('x.py').read(),feature_version=(3,7))"`)
@@ -365,3 +500,6 @@ Lokale Daten am Pi (nie überschreiben): <z. B. app_settings.json, Protokolle/>
 - [ ] Alles, was das Programm zur Laufzeit schreibt, steht in `KEEP`
 - [ ] Keine festen Pfade (`/home/pi`), keine Windows-Zeilenenden in `.sh`/`.py`
 - [ ] Kein Schlüssel/Token in Dateien, Ausgaben oder Befehlszeilen
+- [ ] `installieren.desktop` vorhanden, README beschreibt Updater **und** USB-Stick
+- [ ] Beide Wege getestet: `cat install.sh | bash` (wie Updater, wartet nicht) und
+      `bash <entpacktes ZIP>/install.sh` (lokal, wartet am Ende auf Enter)
