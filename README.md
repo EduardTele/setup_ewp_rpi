@@ -113,6 +113,12 @@ Verknüpfung `LAUNCHER`.
 `EWP_PROJEKT_ANLEITUNG.md` in das neue Repo kopieren und der KI sagen, sie soll sich daran halten.
 Darin stehen Installer-Vorlage, Startskript, Versionierung und alle Regeln.
 
+### Neue Projekte für den Updater bauen
+
+`EWP_PROJEKT_ANLEITUNG.md` (in diesem Repo) der KI im neuen Projekt mitgeben und sagen, dass sie
+sich daran halten soll. Darin stehen Installer-Vorlage, Startskript, Versionierung und alle Regeln.
+Die Anleitung gehört nur hierher, nicht in die einzelnen Projekt-Repos.
+
 ### Was tun, wenn Stick oder Pi verloren gehen?
 
 1. Auf GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens**

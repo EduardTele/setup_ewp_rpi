@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Versionsnummer dieses Projekts. Bei jeder Änderung erhöhen, damit der Updater sie meldet. -->
+<project>
+  <name>setup_ewp_rpi</name>
+  <version>1.13.0</version>
+</project>

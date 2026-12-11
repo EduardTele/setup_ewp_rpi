@@ -2,6 +2,10 @@
 
 ## Setup (`install.sh`)
 
+### 1.13.1 – 11.12.2026
+- `EWP_PROJEKT_ANLEITUNG.md`: Anleitung für KIs, wie ein neues Projekt für den Updater gebaut wird
+  (Installer-Vorlage, Startskript, Versionierung, Autostart, Verknüpfung)
+
 ### 1.13.0 – 11.12.2026
 - Updater 1.6.0
 - `EWP_PROJEKT_ANLEITUNG.md`: Anleitung für KIs, wie ein Projekt updater-fähig gebaut wird
