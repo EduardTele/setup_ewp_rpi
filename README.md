@@ -102,7 +102,16 @@ Dafür legt die `install.sh` des Projekts die Datei
 NAME=Anzeigename
 START=/voller/pfad/zum/startskript.sh
 ARGS=--autostart
+LAUNCHER=/home/pi/Desktop/<repo>.desktop
 ```
+
+Wird das Projekt im Updater gelöscht, entfernt der Updater auch den Autostart und die
+Verknüpfung `LAUNCHER`.
+
+### Neue Projekte für den Updater bauen
+
+`EWP_PROJEKT_ANLEITUNG.md` in das neue Repo kopieren und der KI sagen, sie soll sich daran halten.
+Darin stehen Installer-Vorlage, Startskript, Versionierung und alle Regeln.
 
 ### Was tun, wenn Stick oder Pi verloren gehen?
 

@@ -50,7 +50,7 @@ try:
 except ImportError:      # --make-gitusb geht auch ohne Oberfläche
     tk = None
 
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -73,8 +73,9 @@ OPENSSL_ARGS = ["enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-md", "sha
 TOKEN_HANDOVER_PREFIX = "ewp_updater_token_"
 
 # Autostart: ein Installer legt ~/.config/ewp-updater/apps/<besitzer>_<repo>.conf an
-# (NAME=..., START=<startskript>, ARGS=...). Dann zeigt der Updater beim Projekt einen
-# Autostart-Schalter, der ~/.config/autostart/ewp-<besitzer>_<repo>.desktop anlegt/löscht.
+# (NAME=..., START=<startskript>, ARGS=..., LAUNCHER=<verknüpfung>.desktop). Dann zeigt der
+# Updater beim Projekt einen Autostart-Schalter, der ~/.config/autostart/ewp-<besitzer>_<repo>.desktop
+# anlegt/löscht. Wird das Projekt aus der Liste gelöscht, entfernt er Autostart und Verknüpfung.
 APPS_DIR = os.path.join(CONFIG_DIR, "apps")
 AUTOSTART_DIR = os.path.expanduser("~/.config/autostart")
 
@@ -577,6 +578,26 @@ def set_autostart(info, on):
         f.write(text)
     os.replace(tmp, path)
     return True
+
+
+def launcher_path(info):
+    """Verknüpfung des Projekts, nur wenn sie eine .desktop-Datei im eigenen Home-Ordner ist."""
+    path = (info or {}).get("LAUNCHER", "")
+    if not path.endswith(".desktop"):
+        return ""
+    real = os.path.realpath(path)
+    home = os.path.realpath(os.path.expanduser("~"))
+    return real if real.startswith(home + os.sep) else ""
+
+
+def remove_launcher(info):
+    path = launcher_path(info)
+    if path:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+    return path
 
 
 def repo_of(project):
@@ -1250,15 +1271,21 @@ class UpdaterApp:
 
         info = app_info(p)
         auto_on = bool(info and autostart_enabled(info["key"]))
-        if auto_on:
-            tk.Label(c, text="Der Autostart dieses Projekts wird dabei ausgeschaltet.",
-                     font=(FONT, 12, "bold"), fg=COL["yellow"], bg=COL["card"]).pack(anchor="w", padx=16, pady=(8, 0))
+        launcher = launcher_path(info)
+        has_launcher = bool(launcher and os.path.exists(launcher))
+        if auto_on or has_launcher:
+            what = " und ".join(x for x in (
+                "der Autostart wird ausgeschaltet" if auto_on else "",
+                "die Verknüpfung auf dem Desktop wird gelöscht" if has_launcher else "") if x)
+            tk.Label(c, text="Dabei " + what + ".", font=(FONT, 12, "bold"), fg=COL["yellow"],
+                     bg=COL["card"], wraplength=720, justify="left").pack(anchor="w", padx=16, pady=(8, 0))
 
         def delete():
             self.projects.pop(idx)
-            if auto_on:
+            if info:
                 try:
                     set_autostart(info, False)
+                    remove_launcher(info)
                 except OSError:
                     pass
             self.save_and_show("„%s“ gelöscht." % p["title"])
