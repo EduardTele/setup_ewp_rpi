@@ -89,6 +89,21 @@ gh_curl -fsSL "https://raw.githubusercontent.com/OWNER/REPO/main/datei" -o datei
 
 Schritte, die per `sudo` laufen, sehen `EWP_GITHUB_TOKEN` nicht (sudo verwirft die Umgebung).
 
+### Autostart
+
+Projekte, deren Installer einen Startbefehl hinterlegt (z. B. `FZT2121_SDB400_Gen2`), zeigen nach
+der ersten Installation in der Projektliste rechts den Schalter **Autostart AN/AUS**. Bei AN startet
+das Programm nach jedem Neustart des Pi automatisch (über `~/.config/autostart`), bei AUS nicht.
+
+Dafür legt die `install.sh` des Projekts die Datei
+`~/.config/ewp-updater/apps/<besitzer>_<repo>.conf` an:
+
+```
+NAME=Anzeigename
+START=/voller/pfad/zum/startskript.sh
+ARGS=--autostart
+```
+
 ### Was tun, wenn Stick oder Pi verloren gehen?
 
 1. Auf GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens**

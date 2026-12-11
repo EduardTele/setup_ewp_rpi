@@ -2,6 +2,9 @@
 
 ## Setup (`install.sh`)
 
+### 1.12.0 – 11.12.2026
+- Updater 1.5.0 (Autostart-Schalter)
+
 ### 1.11.1 – 11.12.2026
 - Updater 1.4.1 (USB-Stick-Erkennung für GitUSB)
 
@@ -73,6 +76,12 @@ Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Upd
 
 **Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer in dessen `version.xml` erhöhen,
 sonst meldet der Updater keine neue Version.
+
+### 1.5.0 – 11.12.2026
+- **Autostart-Schalter** in der Projektliste (rechts neben „Aktualisieren“) für Projekte, deren
+  Installer `~/.config/ewp-updater/apps/<besitzer>_<repo>.conf` anlegt (z. B. FZT2121_SDB400_Gen2);
+  AN legt `~/.config/autostart/ewp-<besitzer>_<repo>.desktop` an, AUS löscht ihn
+- Beim Löschen eines Projekts aus der Liste wird sein Autostart mit ausgeschaltet
 
 ### 1.4.1 – 11.12.2026
 - USB-Sticks werden zuverlässiger erkannt: alle eingehängten USB-Laufwerke (aus /proc/mounts),

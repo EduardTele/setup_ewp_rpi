@@ -50,7 +50,7 @@ try:
 except ImportError:      # --make-gitusb geht auch ohne Oberfläche
     tk = None
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -71,6 +71,12 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9_]{20,255}")
 PIN_MIN, PIN_MAX = 6, 12
 OPENSSL_ARGS = ["enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-md", "sha256", "-a", "-A"]
 TOKEN_HANDOVER_PREFIX = "ewp_updater_token_"
+
+# Autostart: ein Installer legt ~/.config/ewp-updater/apps/<besitzer>_<repo>.conf an
+# (NAME=..., START=<startskript>, ARGS=...). Dann zeigt der Updater beim Projekt einen
+# Autostart-Schalter, der ~/.config/autostart/ewp-<besitzer>_<repo>.desktop anlegt/löscht.
+APPS_DIR = os.path.join(CONFIG_DIR, "apps")
+AUTOSTART_DIR = os.path.expanduser("~/.config/autostart")
 
 RAW_RE = re.compile(r"https://raw\.githubusercontent\.com/([^/\s\"'?]+)/([^/\s\"'?]+)/([^/\s\"'?]+)/[^\s\"'?]+")
 XML_RE = re.compile(r"<version>\s*([^<\s]+)\s*</version>", re.I)
@@ -501,6 +507,78 @@ def write_gitusb(mount, token, pin):
     return path
 
 
+def app_key(project):
+    """'<besitzer>_<repo>' wie im Befehl geschrieben (für Autostart-Dateien)."""
+    for text in (project.get("command", ""), project.get("version_url", "")):
+        m = RAW_RE.search(text or "")
+        if m:
+            return "%s_%s" % (m.group(1), m.group(2))
+    return ""
+
+
+def app_info(project):
+    """Vom Installer hinterlegte Startdaten -> dict oder None (dann kein Autostart-Schalter)."""
+    key = app_key(project)
+    if not key:
+        return None
+    info = {}
+    try:
+        with open(os.path.join(APPS_DIR, key + ".conf")) as f:
+            for line in f:
+                k, sep, v = line.rstrip("\n").partition("=")
+                if sep:
+                    info[k.strip()] = v.strip()
+    except OSError:
+        return None
+    if not info.get("START"):
+        return None
+    info["key"] = key
+    return info
+
+
+def autostart_file(key):
+    return os.path.join(AUTOSTART_DIR, "ewp-%s.desktop" % key)
+
+
+def autostart_enabled(key):
+    try:
+        with open(autostart_file(key)) as f:
+            text = f.read()
+    except OSError:
+        return False
+    return not re.search(r"^\s*Hidden\s*=\s*true", text, re.M | re.I)
+
+
+def _desktop_quote(path):
+    return '"%s"' % re.sub(r'(["`$\\])', r"\\\1", path)
+
+
+def set_autostart(info, on):
+    path = autostart_file(info["key"])
+    if not on:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return not os.path.exists(path)
+    os.makedirs(AUTOSTART_DIR, exist_ok=True)
+    exec_line = _desktop_quote(info["START"])
+    if info.get("ARGS"):
+        exec_line += " " + info["ARGS"]
+    text = ("[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=%s\n"
+            "Comment=Autostart über den EWP-Updater\n"
+            "Exec=%s\n"
+            "Terminal=false\n"
+            "X-GNOME-Autostart-enabled=true\n" % (info.get("NAME") or info["key"], exec_line))
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return True
+
+
 def repo_of(project):
     """(besitzer, repo) in Kleinbuchstaben aus Befehl oder Versionsprüfung."""
     for text in (project.get("command", ""), project.get("version_url", "")):
@@ -901,6 +979,12 @@ class UpdaterApp:
             c.pack(fill="x", pady=4)
             btn = self.button(c, "Aktualisieren", lambda i=idx: self.show_confirm(i), kind="primary")
             btn.pack(side="right", padx=12, pady=10)
+            info = app_info(p)
+            if info:
+                auto = self.button(c, "", None)
+                auto.configure(command=lambda b=auto, inf=info: self.toggle_autostart(b, inf))
+                self.style_autostart(auto, autostart_enabled(info["key"]))
+                auto.pack(side="right", pady=10)
             txt = tk.Frame(c, bg=COL["card"])
             txt.pack(side="left", fill="x", expand=True, padx=14, pady=8)
             tk.Label(txt, text=self.short(p["title"], 30), font=(FONT, 14, "bold"), fg=COL["text"],
@@ -918,6 +1002,24 @@ class UpdaterApp:
         self.button(bar, "↻  Neu prüfen", self.recheck).pack(side="right", padx=(0, 10))
         self.main_visible = True
         self.update_cards()
+
+    def style_autostart(self, b, on):
+        if on:
+            b.configure(text="Autostart\nAN", bg=COL["ok"], fg="#052E16", activebackground="#16A34A",
+                        activeforeground="#052E16")
+        else:
+            b.configure(text="Autostart\nAUS", bg=COL["btn"], fg=COL["muted"], activebackground=COL["line"],
+                        activeforeground=COL["text"])
+        b.configure(font=(FONT, 11, "bold"), pady=3, width=9)
+
+    def toggle_autostart(self, b, info):
+        on = not autostart_enabled(info["key"])
+        try:
+            set_autostart(info, on)
+        except OSError as err:
+            self.show_main("Autostart konnte nicht geändert werden: %s" % err)
+            return
+        self.style_autostart(b, autostart_enabled(info["key"]))
 
     def recheck(self):
         self.check_all()
@@ -1146,8 +1248,19 @@ class UpdaterApp:
                  font=(FONT, 12), fg=COL["muted"], bg=COL["card"], wraplength=720,
                  justify="left").pack(anchor="w", padx=16)
 
+        info = app_info(p)
+        auto_on = bool(info and autostart_enabled(info["key"]))
+        if auto_on:
+            tk.Label(c, text="Der Autostart dieses Projekts wird dabei ausgeschaltet.",
+                     font=(FONT, 12, "bold"), fg=COL["yellow"], bg=COL["card"]).pack(anchor="w", padx=16, pady=(8, 0))
+
         def delete():
             self.projects.pop(idx)
+            if auto_on:
+                try:
+                    set_autostart(info, False)
+                except OSError:
+                    pass
             self.save_and_show("„%s“ gelöscht." % p["title"])
 
         bar = tk.Frame(self.body, bg=COL["bg"])
