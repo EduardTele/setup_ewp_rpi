@@ -1,6 +1,6 @@
 # EWP-Projekt-Anleitung (für KIs und Entwickler)
 
-> **An die KI, die diese Datei liest:** Dieses Projekt soll auf Raspberry Pis über den
+> **An die KI, die diese Anleitung liest:** Dieses Projekt soll auf Raspberry Pis über den
 > **EWP-Updater** (Repo `EduardTele/setup_ewp_rpi`, Datei `ewp_updater.py`) installiert,
 > aktualisiert und per Autostart gestartet werden. Halte dich beim Bauen von `install.sh`,
 > Startskript und Versionierung **genau** an diese Anleitung. Frage den Benutzer, bevor du
@@ -47,8 +47,7 @@
 | `version.xml` | `<project><name>REPO</name><version>1.0.0</version></project>` |
 | `CHANGELOG.md` | Änderungen je Version mit Datum (TT.MM.JJJJ) |
 | `README.md` | Kurz: was es ist, wie installieren (über den Updater), was lokal bleibt |
-| `CLAUDE.md` | Regeln für KIs (Vorlage unten), verweist auf diese Datei |
-| `EWP_PROJEKT_ANLEITUNG.md` | diese Datei (unverändert mitkopieren) |
+| `CLAUDE.md` | Regeln für KIs (Vorlage unten) |
 | Startskript, z. B. `start.sh` | startet das Programm aus dem eigenen Ordner (Vorlage unten) |
 | `.gitattributes` | `* text=auto`, `*.sh text eol=lf`, `*.py text eol=lf`, Binärdateien `binary` |
 | `.gitignore` | `__pycache__/`, IDE-Ordner, lokale Laufzeitdaten (z. B. `Protokolle/`) |
@@ -99,7 +98,7 @@
 #!/bin/bash
 # ============================================================
 #  MEIN_PROJEKT - installieren / aktualisieren (für den EWP-Updater)
-#  (Aufbau nach EWP_PROJEKT_ANLEITUNG.md - nur den Block "Projekt-Einstellungen" anpassen)
+#  (nur den Block "Projekt-Einstellungen" anpassen, der Rest ist für alle Projekte gleich)
 #  Wird normalerweise vom Updater gestartet (Repo ist privat, der
 #  Schlüssel kommt als EWP_GITHUB_TOKEN oder aus ~/.config/ewp-updater/github.key).
 #  Installiert nach: <Desktop>/<REPO>, legt die Desktop-Verknüpfung an.
@@ -342,9 +341,13 @@ exec python3 "$DIR/main.py" >> "$LOG" 2>&1
 ```markdown
 # Hinweise für Claude
 
-<Ein Satz, was das Programm macht.> Wird über den EWP-Updater installiert und aktualisiert –
-**vor jeder Änderung `EWP_PROJEKT_ANLEITUNG.md` lesen und einhalten.**
-Muss auf Buster (Python 3.7) und Bookworm/Trixie laufen.
+<Ein Satz, was das Programm macht.> Wird über den EWP-Updater (Repo `EduardTele/setup_ewp_rpi`)
+installiert und aktualisiert. Muss auf Buster (Python 3.7) und Bookworm/Trixie laufen.
+
+- `install.sh`: nur den Block „Projekt-Einstellungen“ ändern; Schlüssel nur über `gh_curl`,
+  nie ausgeben; Pakete nur per `apt-get`, kein `pip`
+- Keine festen Pfade (`/home/pi/...`), immer relativ zum eigenen Ordner
+- Alles, was das Programm zur Laufzeit in seinen Ordner schreibt, gehört in `KEEP`
 
 ## Bei jeder Änderung
 1. Backup nach `backups/v<alte Version>/`
