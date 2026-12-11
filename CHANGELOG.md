@@ -2,6 +2,10 @@
 
 ## Setup (`install.sh`)
 
+### 1.11.0 – 10.12.2026
+- Updater-Installation installiert zusätzlich `openssl` (für den GitUSB-Schlüssel)
+- Updater 1.4.0 mit GitUSB
+
 ### 1.10.0 – 10.12.2026
 - Neues Tool „USB/ETH Reconnect“ (Menüpunkt 7, auch in „Alles einrichten“) mit Desktop-Symbol
 - Netzwerk-Fix und Namensschutz sind jetzt Punkt 8 und 9, Neustart Punkt 10
@@ -66,6 +70,20 @@ Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Upd
 
 **Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer in dessen `version.xml` erhöhen,
 sonst meldet der Updater keine neue Version.
+
+### 1.4.0 – 10.12.2026
+- **GitUSB**: GitHub-Schlüssel (Fine-grained Token, nur Lesen) mit PIN verschlüsselt auf einem
+  USB-Stick (`ewp-github.key`); Einstellungen → „GitUSB hinzufügen“ liest ihn per Bildschirm-
+  Zifferntastatur ein und speichert ihn in `~/.config/ewp-updater/github.key` (Rechte 600)
+- Anzeige „GitHub verbunden als …“ mit Ablaufdatum, Button „Schlüssel entfernen“
+- „Repos von GitHub hinzufügen“: Liste aller Repos (privat/öffentlich) mit „+“, legt den
+  Projekteintrag automatisch an; Repos ohne `install.sh` sind ausgegraut
+- „GitUSB-Stick erstellen“ in den Einstellungen oder `python3 ewp_updater.py --make-gitusb`
+- Versionsprüfung privater Repos mit Schlüssel; der Schlüssel geht nur an
+  raw.githubusercontent.com und api.github.com und nie bei Weiterleitungen mit
+- Das Terminal bekommt den Schlüssel als `EWP_GITHUB_TOKEN` (nicht im Befehlstext)
+- Standardprojekte (Setup, Display-Treiber) bleiben unverändert beim gewohnten `curl … | bash`
+- Neue Anzeige „Kein Zugriff“, wenn ein Repo privat ist und kein passender Schlüssel da ist
 
 ### 1.3.0 – 03.12.2026
 - Version wird aus `version.xml` im selben Repo gelesen

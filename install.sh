@@ -4,7 +4,7 @@
 #  curl -sSL https://raw.githubusercontent.com/EduardTele/setup_ewp_rpi/main/install.sh | bash
 # ============================================================
 
-SETUP_VERSION="1.10.0"   # Ersatzwert - maßgeblich ist version.xml
+SETUP_VERSION="1.11.0"   # Ersatzwert - maßgeblich ist version.xml
 
 GITHUB_USER="EduardTele"
 REPO="setup_ewp_rpi"
@@ -251,7 +251,7 @@ EOF
 
 do_updater() {
     info "Updater wird installiert..."
-    apt_install curl python3-tk lxterminal dialog
+    apt_install curl python3-tk lxterminal dialog openssl
     fetch ewp_updater.py && fetch updater-icon.png || return 1
     sed -i 's/\r$//' "${TMP_DIR}/ewp_updater.py"
 
