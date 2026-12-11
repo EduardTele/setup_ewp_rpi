@@ -14,3 +14,6 @@ und **Bookworm/Trixie** (NetworkManager, /boot/firmware, Wayland) laufen – Än
    - bei geänderten Tools zusätzlich deren `APP_VERSION` (z. B. `usb_backup.py`, `ewp_updater.py`,
      `usb_eth_reconnect.py`) und den Abschnitt im CHANGELOG
 3. **Pushen und immer einen Pull Request nach `main` erstellen** (der Installer und der Updater lesen von `main`).
+
+`EWP_PROJEKT_ANLEITUNG.md` beschreibt, wie Projekte für den Updater gebaut werden. Ändert sich am Updater
+etwas, das Projekte betrifft (Befehl, Version, apps/*.conf, Autostart), diese Datei mit anpassen.

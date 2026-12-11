@@ -2,6 +2,11 @@
 
 ## Setup (`install.sh`)
 
+### 1.13.0 – 11.12.2026
+- Updater 1.6.0
+- `EWP_PROJEKT_ANLEITUNG.md`: Anleitung für KIs, wie ein Projekt updater-fähig gebaut wird
+  (Installer-Vorlage, Startskript, Versionierung, Autostart, Verknüpfung)
+
 ### 1.12.0 – 11.12.2026
 - Updater 1.5.0 (Autostart-Schalter)
 
@@ -76,6 +81,10 @@ Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Upd
 
 **Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer in dessen `version.xml` erhöhen,
 sonst meldet der Updater keine neue Version.
+
+### 1.6.0 – 11.12.2026
+- Beim Löschen eines Projekts wird auch seine Desktop-Verknüpfung entfernt
+  (`LAUNCHER=` in `~/.config/ewp-updater/apps/<besitzer>_<repo>.conf`, nur `.desktop`-Dateien im Home-Ordner)
 
 ### 1.5.0 – 11.12.2026
 - **Autostart-Schalter** in der Projektliste (rechts neben „Aktualisieren“) für Projekte, deren
