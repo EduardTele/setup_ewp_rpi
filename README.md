@@ -54,6 +54,9 @@ Der Token wird bei GitHub geprüft und als `ewp-github.key` verschlüsselt auf d
 (AES-256, PIN mit PBKDF2 / 200 000 Runden, mit `openssl`). Ohne PIN ist die Datei nutzlos.
 Die PIN steht nirgends – gut merken.
 
+Die Datei `ewp-github.key` darf beliebig oft auf andere Sticks kopiert werden (direkt in den
+obersten Ordner des Sticks). Alle Kopien haben dieselbe PIN und denselben Schlüssel.
+
 ### 3. Am Pi einlesen
 
 1. Stick einstecken, Updater öffnen → **⚙ Einstellungen → GitUSB hinzufügen**.
