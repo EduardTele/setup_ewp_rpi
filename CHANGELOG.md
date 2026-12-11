@@ -2,6 +2,9 @@
 
 ## Setup (`install.sh`)
 
+### 1.11.1 – 11.12.2026
+- Updater 1.4.1 (USB-Stick-Erkennung für GitUSB)
+
 ### 1.11.0 – 10.12.2026
 - Updater-Installation installiert zusätzlich `openssl` (für den GitUSB-Schlüssel)
 - Updater 1.4.0 mit GitUSB
@@ -70,6 +73,13 @@ Die Projektliste liegt in `~/.config/ewp-updater/projects.json` und wird bei Upd
 
 **Wichtig:** Bei jeder Änderung an einem Repo die Versionsnummer in dessen `version.xml` erhöhen,
 sonst meldet der Updater keine neue Version.
+
+### 1.4.1 – 11.12.2026
+- USB-Sticks werden zuverlässiger erkannt: alle eingehängten USB-Laufwerke (aus /proc/mounts),
+  dazu /media und /run/media, auch mit Leerzeichen im Namen
+- „GitUSB hinzufügen“ unterscheidet jetzt „kein Stick“ und „Stick ohne Schlüssel“
+  (mit Button „Stick erstellen“)
+- `ewp-github.key` wird auch mit anderer Groß-/Kleinschreibung oder angehängtem `.txt` gefunden
 
 ### 1.4.0 – 10.12.2026
 - **GitUSB**: GitHub-Schlüssel (Fine-grained Token, nur Lesen) mit PIN verschlüsselt auf einem

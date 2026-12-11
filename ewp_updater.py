@@ -50,7 +50,7 @@ try:
 except ImportError:      # --make-gitusb geht auch ohne Oberfläche
     tk = None
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 ICON_FILE = os.path.join(APP_DIR, "updater-icon.png")
@@ -419,20 +419,69 @@ def decrypt_token(text, pin):
     return token
 
 
+SYSTEM_MOUNTS = ("/", "/boot", "/boot/firmware", "/home", "/var", "/usr", "/tmp")
+
+
+def _unescape_mount(path):
+    """In /proc/mounts stehen Leerzeichen usw. als \\040."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), path)
+
+
+def _is_usb_device(dev):
+    """Hängt das Blockgerät (z. B. /dev/sda1) am USB?"""
+    if not dev.startswith("/dev/"):
+        return False
+    try:
+        name = os.path.basename(os.path.realpath(dev))
+        return "/usb" in os.path.realpath("/sys/class/block/" + name)
+    except OSError:
+        return False
+
+
 def usb_mounts():
-    """Eingehängte Laufwerke unter /media/<benutzer>/* und /media/*."""
+    """Eingehängte USB-Sticks: alles unter /media und /run/media sowie jedes
+    eingehängte USB-Laufwerk (ohne die Systempartitionen)."""
     user = getpass.getuser()
     found = []
-    for pattern in ("/media/%s/*" % user, "/media/*"):
+
+    def add(path):
+        if path not in found and path not in SYSTEM_MOUNTS and os.path.isdir(path):
+            found.append(path)
+
+    try:
+        with open("/proc/self/mounts") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        dev, mnt = parts[0], _unescape_mount(parts[1])
+        if mnt.startswith(("/media/", "/run/media/")) or _is_usb_device(dev):
+            add(mnt)
+    for pattern in ("/media/%s/*" % user, "/media/*", "/run/media/%s/*" % user):
         for path in sorted(glob.glob(pattern)):
-            if os.path.isdir(path) and os.path.ismount(path) and path not in found:
-                found.append(path)
+            if os.path.ismount(path):
+                add(path)
     return found
 
 
 def find_gitusb_keys():
-    return [os.path.join(m, GITUSB_NAME) for m in usb_mounts()
-            if os.path.isfile(os.path.join(m, GITUSB_NAME))]
+    """ewp-github.key im obersten Ordner der Sticks (Groß-/Kleinschreibung egal, auch
+    mit angehängtem .txt, wie es beim Kopieren unter Windows passieren kann)."""
+    names = (GITUSB_NAME.lower(), GITUSB_NAME.lower() + ".txt")
+    found = []
+    for m in usb_mounts():
+        try:
+            entries = sorted(os.listdir(m))
+        except OSError:
+            continue
+        for e in entries:
+            path = os.path.join(m, e)
+            if e.lower() in names and os.path.isfile(path):
+                found.append(path)
+    return found
 
 
 def write_gitusb(mount, token, pin):
@@ -1257,10 +1306,22 @@ class UpdaterApp:
     # GitUSB einlesen
     def show_gitusb_import(self):
         files = find_gitusb_keys()
+        mounts = usb_mounts()
+        if not files and mounts:
+            self.message("Kein Schlüssel auf dem Stick",
+                         "Gefunden: %s\n\nDarauf liegt keine Datei „%s“ (direkt im obersten Ordner).\n"
+                         "Zuerst mit „GitUSB-Stick erstellen“ den Schlüssel auf einen Stick schreiben\n"
+                         "oder die Datei von einem fertigen GitUSB-Stick daraufkopieren." % (
+                             ", ".join(mounts), GITUSB_NAME),
+                         buttons=[("Zurück", lambda: self.show_settings(), "normal"),
+                                  ("Stick erstellen", self.show_make_stick, "normal"),
+                                  ("Erneut suchen", self.show_gitusb_import, "primary")])
+            self.subtitle.configure(text="GitUSB hinzufügen", fg=COL["muted"])
+            return
         if not files:
             self.message("USB-Stick einstecken",
                          "Gesucht wird die Datei „%s“ auf eingesteckten USB-Sticks\n"
-                         "(unter /media/%s/ und /media/).\n\n"
+                         "(unter /media/%s/, /media/ und allen eingehängten USB-Laufwerken).\n\n"
                          "Wird ein Stick nicht gefunden, kurz warten, bis er eingehängt ist,\n"
                          "und dann auf „Erneut suchen“ tippen." % (GITUSB_NAME, getpass.getuser()),
                          buttons=[("Zurück", lambda: self.show_settings(), "normal"),
