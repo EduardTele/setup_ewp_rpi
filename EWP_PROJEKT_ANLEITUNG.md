@@ -48,6 +48,7 @@
 | `CHANGELOG.md` | Änderungen je Version mit Datum (TT.MM.JJJJ) |
 | `README.md` | Kurz: was es ist, wie installieren (über den Updater), was lokal bleibt |
 | `CLAUDE.md` | Regeln für KIs (Vorlage unten) |
+| `icon.png` | Symbol der Desktop-Verknüpfung: PNG, quadratisch, 256×256, transparenter Hintergrund |
 | Startskript, z. B. `start.sh` | startet das Programm aus dem eigenen Ordner (Vorlage unten) |
 | `.gitattributes` | `* text=auto`, `*.sh text eol=lf`, `*.py text eol=lf`, Binärdateien `binary` |
 | `.gitignore` | `__pycache__/`, IDE-Ordner, lokale Laufzeitdaten (z. B. `Protokolle/`) |
@@ -82,6 +83,14 @@
 11. Programme mit Oberfläche werden über den Autostart des Desktops gestartet (nicht systemd),
     damit sie den Bildschirm haben. Hardware-Dienste ohne Oberfläche dürfen systemd nutzen –
     das vorher mit dem Benutzer klären.
+12. **Symbol:** Jedes Projekt hat ein `icon.png` im obersten Ordner (`ICON` in den
+    Projekt-Einstellungen). Die Desktop-Verknüpfung bekommt `Icon=<Installationsordner>/icon.png`.
+    Beim Neuanlegen eines Projekts nach einem Symbol fragen; liefert der Benutzer ein Bild
+    (z. B. JPG mit weißem Rand), daraus ein PNG machen: Außenfläche transparent, quadratisch,
+    256×256, z. B. mit ImageMagick
+    `convert bild.jpg -alpha set -fuzz 12% -fill none -draw "color 0,0 floodfill" -trim +repage icon.png`
+    und danach auf quadratisch auffüllen (`-background none -gravity center -extent NxN -resize 256x256`).
+    In `.gitattributes` steht `*.png binary`.
 
 ## 4. Versionierung (bei JEDER Änderung)
 
@@ -111,6 +120,7 @@ REPO="MEIN_REPO"                          # genau wie auf GitHub geschrieben
 BRANCH="main"
 APP_NAME="Mein Projekt"                   # Anzeigename (Verknüpfung, Autostart)
 START_SCRIPT="start.sh"                   # Startskript im Repo
+ICON="icon.png"                           # Symbol der Desktop-Verknüpfung (PNG im Repo)
 KEEP=("app_settings.json")                # lokale Daten, werden bei Updates nie überschrieben
 APT_PKGS=(python3-tk)                     # Debian-Pakete (keine pip-Pakete)
 
@@ -276,6 +286,7 @@ LAUNCHER="${DESKTOP_DIR}/${REPO}.desktop"
     echo "Comment=${APP_NAME} starten"
     echo "Exec=\"${APP_DIR}/${START_SCRIPT}\""
     echo "Path=${APP_DIR}"
+    [ -f "${APP_DIR}/${ICON}" ] && echo "Icon=${APP_DIR}/${ICON}"
     echo "Terminal=false"
     echo "Categories=Utility;"
 } > "${WORK}/launcher.desktop"
@@ -364,4 +375,5 @@ Lokale Daten am Pi (nie überschreiben): <z. B. app_settings.json, Protokolle/>
 - [ ] `version.xml` und `APP_VERSION` gleich und erhöht, `CHANGELOG.md` ergänzt, Backup angelegt
 - [ ] Alles, was das Programm zur Laufzeit schreibt, steht in `KEEP`
 - [ ] Keine festen Pfade (`/home/pi`), keine Windows-Zeilenenden in `.sh`/`.py`
+- [ ] `icon.png` vorhanden (256×256, transparent), Verknüpfung zeigt es an
 - [ ] Kein Schlüssel/Token in Dateien, Ausgaben oder Befehlszeilen

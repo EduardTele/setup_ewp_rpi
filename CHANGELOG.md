@@ -2,6 +2,10 @@
 
 ## Setup (`install.sh`)
 
+### 1.13.2 – 11.12.2026
+- `EWP_PROJEKT_ANLEITUNG.md`: jedes Projekt bekommt ein `icon.png` für die Desktop-Verknüpfung
+  (Regel, Vorlage `install.sh` mit `ICON`, Prüfliste)
+
 ### 1.13.1 – 11.12.2026
 - `EWP_PROJEKT_ANLEITUNG.md` überarbeitet: gehört nur in dieses Repo (nicht in die Projekt-Repos),
   die `CLAUDE.md`-Vorlage enthält die wichtigsten Regeln jetzt direkt
